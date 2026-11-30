@@ -431,25 +431,47 @@ MCP Parameters:
                                (unless status
                                  (setq status 'error
                                        result "Aborted: non-local exit during evaluation"))
-                               (let ((finish (current-time)))
-                                 (setq job (plist-put job :status status))
-                                 (setq job (plist-put job :result result))
-                                 (setq job (plist-put job :finish-time finish))
-                                 (setq
-                                  job
-                                  (plist-put
-                                   job :queue-wait-sec
-                                   (float-time
-                                    (time-subtract run-start
-                                                   (plist-get job :start-time)))))
-                                 (setq
-                                  job
-                                  (plist-put
-                                   job :runtime-sec
-                                   (float-time
-                                    (time-subtract finish run-start))))
-                                 (puthash job-id job anvil-eval--async-jobs))))))))
+                               (anvil-eval--settle-job job-id job status result)))))))
      (format "Job started: %s" job-id))))
+
+(defun anvil-eval--settle-job (job-id job status result)
+  "Record JOB-ID's JOB as settled with STATUS and RESULT, with its timings."
+  (let ((finish (current-time))
+        (run-start (or (plist-get job :run-start-time) (plist-get job :start-time))))
+    (setq job (plist-put job :status status))
+    (setq job (plist-put job :result result))
+    (setq job (plist-put job :finish-time finish))
+    (setq job (plist-put job :queue-wait-sec
+                         (float-time (time-subtract run-start (plist-get job :start-time)))))
+    (setq job (plist-put job :runtime-sec
+                         (float-time (time-subtract finish run-start))))
+    (puthash job-id job anvil-eval--async-jobs)))
+
+(defun anvil-eval-job-start (expression)
+  "Register a job running EXPRESSION whose work settles later; return its id.
+For work that runs elsewhere and reports back, such as a process or a
+worker Emacs: `emacs-eval-result' shows the job as running until
+`anvil-eval-job-settle' records its end.  EXPRESSION is the text
+`emacs-eval-jobs' lists for it."
+  (let ((job-id (format "job-%d-%d"
+                        (setq anvil-eval--async-counter (1+ anvil-eval--async-counter))
+                        (truncate (float-time))))
+        (now (current-time)))
+    (puthash job-id (list :status 'running :result nil :expression expression
+                          :start-time now :run-start-time now)
+             anvil-eval--async-jobs)
+    job-id))
+
+(defun anvil-eval-job-settle (job-id status result)
+  "Record the end of JOB-ID, started by `anvil-eval-job-start'.
+STATUS is `done' or `error'; RESULT is the value, printed with `%S'
+unless it is a string, and bounded as an async job's result is.  A job
+that already settled, or was cleaned up, is left alone."
+  (let ((job (gethash job-id anvil-eval--async-jobs)))
+    (when (and job (eq (plist-get job :status) 'running))
+      (anvil-eval--settle-job
+       job-id job status
+       (anvil-eval--bound-result (if (stringp result) result (format "%S" result)))))))
 
 (defun anvil-eval--format-seconds (seconds)
   "Format SECONDS as a compact duration string, or return \"N/A\"."

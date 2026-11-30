@@ -526,6 +526,53 @@ writes into a previously clean buffer are saved; see
                 (anvil-org--babel-settle-buffer
                  buf file was-modified hash-before))))))
 
+(defun anvil-org--babel-execute-in-worker (job-id file line block-name)
+  "Run the Babel block of FILE, LINE and BLOCK-NAME, settling JOB-ID when it ends.
+The worker path of `anvil-org--babel-execute', for `anvil-babel-mode':
+the block asks for a worker through the `:anvil-worker' parameter, so
+this Emacs stays responsive while it runs, and the job settles with
+the same plist once its results are inserted and the buffer settled.
+A block that cannot run in a worker runs here, as before."
+  (condition-case err
+      (let* ((buf (anvil-org--babel-prepare-buffer file))
+             (was-modified (buffer-modified-p buf))
+             (hash-before (with-current-buffer buf (buffer-hash))))
+        (with-current-buffer buf
+          (save-window-excursion
+            (save-restriction
+              (widen)
+              (save-excursion
+                (let* ((element (if block-name
+                                    (anvil-org--babel-element-named block-name)
+                                  (anvil-org--babel-element-at-line line)))
+                       (base (list :file file
+                                   :line (anvil-org--babel-source-line element)
+                                   :block-name (org-element-property :name element))))
+                  (goto-char (org-element-property :begin element))
+                  (goto-char (or (org-babel-where-is-src-block-head) (point)))
+                  (let ((info (org-babel-get-src-block-info 'light element))
+                        (finish
+                         (lambda (outcome)
+                           (let ((settled (anvil-org--babel-settle-buffer
+                                           buf file was-modified hash-before)))
+                             (if (eq (plist-get outcome :status) 'done)
+                                 (anvil-eval-job-settle
+                                  job-id 'done
+                                  (append base (list :result (plist-get outcome :value)
+                                                     :where (plist-get outcome :where))
+                                          settled))
+                               (anvil-eval-job-settle
+                                job-id 'error
+                                (format "Error: %s %S" (plist-get outcome :error)
+                                        (append base settled))))))))
+                    (let ((org-confirm-babel-evaluate nil))
+                      (org-babel-execute-src-block
+                       nil info `((:anvil-worker . ,finish)))))))))))
+    ((error quit)
+     (anvil-eval-job-settle job-id 'error
+                            (if (eq (car err) 'quit) "Interrupted by C-g"
+                              (anvil-server-format-tool-error err))))))
+
 (defun anvil-org--tool-eval-babel (&optional file line block_name)
   "Start asynchronous execution of an Org Babel source block.
 
@@ -546,19 +593,29 @@ all buffer navigation is wrapped in `save-excursion'.
 Babel writes results into the buffer.  When it was clean before the
 run, the buffer is saved afterwards; otherwise the user's unsaved edits
 and the results are left unsaved together.  The job result reports
-:modified, :saved, :vc and, when follow-up is needed, :notice."
+:modified, :saved, :vc and, when follow-up is needed, :notice.
+
+With `anvil-babel-mode' on, an eligible block runs in a worker Emacs,
+so Emacs stays responsive; the job reports :where `worker' then."
   (let* ((target (anvil-org--babel-target file line block_name))
          (path (plist-get target :file))
          (target-line (plist-get target :line))
          (target-name (plist-get target :block-name)))
     (anvil-org--babel-check-buffer-changes path)
+    (if (bound-and-true-p anvil-babel-mode)
+        (let ((job-id (anvil-eval-job-start
+                       (prin1-to-string
+                        `(anvil-org--babel-execute ,path ,target-line ,target-name)))))
+          (run-with-timer 0 nil #'anvil-org--babel-execute-in-worker
+                          job-id path target-line target-name)
+          job-id)
     (let ((started
            (anvil-eval--async
             (prin1-to-string
              `(anvil-org--babel-execute ,path ,target-line ,target-name)))))
       (if (string-match "\\`Job started: \\(.*\\)\\'" started)
           (match-string 1 started)
-        started))))
+        started)))))
 
 (defun anvil-org--complete (file-path response-alist &optional no-save)
   "Create ID if needed, maybe save FILE-PATH, return JSON.
