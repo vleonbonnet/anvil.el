@@ -99,6 +99,7 @@
 (declare-function org-capture-finalize "org-capture" (&optional stay-with-capture))
 (declare-function org-capture-select-template "org-capture" (keys))
 (declare-function org-habit-deadline "org-habit" (habit))
+(declare-function anvil-babel-request "anvil-babel" (&optional callback))
 (declare-function org-habit-deadline-repeat "org-habit" (habit))
 (declare-function org-habit-done-dates "org-habit" (habit))
 (declare-function org-habit-get-faces "org-habit" (habit today))
@@ -567,7 +568,7 @@ A block that cannot run in a worker runs here, as before."
                                         (append base settled))))))))
                     (let ((org-confirm-babel-evaluate nil))
                       (org-babel-execute-src-block
-                       nil info `((:anvil-worker . ,finish)))))))))))
+                       nil info (list (anvil-babel-request finish)))))))))))
     ((error quit)
      (anvil-eval-job-settle job-id 'error
                             (if (eq (car err) 'quit) "Interrupted by C-g"

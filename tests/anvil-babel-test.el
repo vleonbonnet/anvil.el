@@ -193,10 +193,30 @@ Return the outcome."
       (advice-add 'org-babel-execute-src-block :around #'anvil-babel--execute-advice)
       (unwind-protect
           (should (= 3 (org-babel-execute-src-block
-                        nil nil `((:anvil-worker . ,(lambda (o) (setq outcome o)))))))
+                        nil nil (list (anvil-babel-request (lambda (o) (setq outcome o)))))))
         (advice-remove 'org-babel-execute-src-block #'anvil-babel--execute-advice)))
     (should (eq (plist-get outcome :status) 'done))
     (should (eq (plist-get outcome :where) 'local))
+    (should (= (plist-get outcome :value) 3))))
+
+(defun anvil-babel-test--merging-advice (fn &optional arg info params executor-type)
+  "Outer advice merging PARAMS as Org does, then calling FN.
+ARG, INFO and EXECUTOR-TYPE are those of the call."
+  (org-babel-merge-params (nth 2 (or info (org-babel-get-src-block-info 'light))) params)
+  (funcall fn arg info params executor-type))
+
+(ert-deftest anvil-babel-test-request-survives-param-merging ()
+  "Org calls function-valued parameters when merging; a request's callback is not one."
+  (let (outcome)
+    (anvil-babel-test--with-org "#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src\n"
+      (anvil-babel-test--goto-block)
+      (advice-add 'org-babel-execute-src-block :around #'anvil-babel--execute-advice '((depth . 90)))
+      (advice-add 'org-babel-execute-src-block :around #'anvil-babel-test--merging-advice)
+      (unwind-protect
+          (should (= 3 (org-babel-execute-src-block
+                        nil nil (list (anvil-babel-request (lambda (o) (setq outcome o)))))))
+        (advice-remove 'org-babel-execute-src-block #'anvil-babel-test--merging-advice)
+        (advice-remove 'org-babel-execute-src-block #'anvil-babel--execute-advice)))
     (should (= (plist-get outcome :value) 3))))
 
 ;;;; Real workers
@@ -265,7 +285,7 @@ Return the outcome."
         (unwind-protect
             (progn
               (should-not (org-babel-execute-src-block
-                           nil nil `((:anvil-worker . ,(lambda (o) (setq outcome o))))))
+                           nil nil (list (anvil-babel-request (lambda (o) (setq outcome o))))))
               (should (anvil-babel-test--wait (lambda () outcome) 120)))
           (cancel-timer timer))
         (should (eq (plist-get outcome :status) 'done))
@@ -284,7 +304,7 @@ Return the outcome."
         (goto-char (point-min))
         (dotimes (_ 2)
           (re-search-forward "^#\\+begin_src")
-          (org-babel-execute-src-block nil nil `((:anvil-worker . ,(lambda (o) (push o outcomes))))))
+          (org-babel-execute-src-block nil nil (list (anvil-babel-request (lambda (o) (push o outcomes))))))
         (should (anvil-babel-test--wait (lambda () (= (length outcomes) 2)) 120))
         (should (equal (sort (mapcar (lambda (o) (plist-get o :value)) outcomes) #'string<)
                        '("one\n" "two\n")))
@@ -297,10 +317,10 @@ Return the outcome."
     (anvil-babel-test--with-org "#+begin_src sh :results output\necho fresh\n#+end_src\n"
       (anvil-babel-test--goto-block)
       (let (first second)
-        (org-babel-execute-src-block nil nil `((:anvil-worker . ,(lambda (o) (setq first o)))))
+        (org-babel-execute-src-block nil nil (list (anvil-babel-request (lambda (o) (setq first o)))))
         (should (anvil-babel-test--wait (lambda () first) 120))
         (set-file-times (car anvil-babel-config-files) (time-add nil 5))
-        (org-babel-execute-src-block nil nil `((:anvil-worker . ,(lambda (o) (setq second o)))))
+        (org-babel-execute-src-block nil nil (list (anvil-babel-request (lambda (o) (setq second o)))))
         (should (anvil-babel-test--wait (lambda () second) 120))
         (should (equal (plist-get second :value) "fresh\n"))
         (should-not (equal (plist-get first :worker) (plist-get second :worker)))))))
@@ -312,7 +332,7 @@ Return the outcome."
     (anvil-babel-test--with-org "#+begin_src sh :results output\nsleep 60\n#+end_src\n"
       (anvil-babel-test--goto-block)
       (let (outcome)
-        (org-babel-execute-src-block nil nil `((:anvil-worker . ,(lambda (o) (setq outcome o)))))
+        (org-babel-execute-src-block nil nil (list (anvil-babel-request (lambda (o) (setq outcome o)))))
         (should (anvil-babel-test--wait (lambda () (plist-get (car (anvil-babel-runs)) :worker)) 120))
         (anvil-babel-cancel (plist-get (car (anvil-babel-runs)) :id))
         (should (anvil-babel-test--wait (lambda () outcome) 30))

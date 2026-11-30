@@ -18,9 +18,10 @@
 ;; same Org, the same executors and the same configuration as it
 ;; would in this Emacs.
 ;;
-;; A call asks for a worker by passing the `:anvil-worker' parameter
-;; to `org-babel-execute-src-block': t, or a function called with the
-;; outcome once the block's results are in.  `anvil-babel-mode'
+;; A call asks for a worker by passing the parameter
+;; `anvil-babel-request' returns to `org-babel-execute-src-block',
+;; optionally with a function called with the outcome once the block's
+;; results are in.  `anvil-babel-mode'
 ;; installs the advice that honours it.  An eligible block (see
 ;; `anvil-babel-eligible-p') is sent to a worker and the call returns
 ;; nil at once; any other block runs here as usual.  The parameter
@@ -249,17 +250,26 @@ executor that reports back to this Emacs, or a block whose header says
 
 ;;;; Advice
 
+;;;###autoload
+(defun anvil-babel-request (&optional callback)
+  "Return the parameter asking `org-babel-execute-src-block' to use a worker.
+Add it to the call's PARAMS.  CALLBACK, when non-nil, is called with
+the outcome plist once the block ended, wherever it ran.  The function
+travels inside a list: Org calls a parameter whose value is a function
+when it merges parameters."
+  (cons :anvil-worker (if callback (list :callback callback) t)))
+
 (defun anvil-babel--execute-advice (fn &optional arg info params executor-type)
   "Around advice for `org-babel-execute-src-block' honouring `:anvil-worker'.
 FN, ARG, INFO, PARAMS and EXECUTOR-TYPE are those of the call.  Without
-the parameter the call goes through untouched.  With it, an eligible
-block goes to a worker and nil is returned; another runs here, and a
-function given as the parameter's value receives the outcome either
-way."
+the parameter the call goes through untouched.  With it, see
+`anvil-babel-request', an eligible block goes to a worker and nil is
+returned; another runs here, and the request's callback receives the
+outcome either way."
   (let ((request (assq :anvil-worker params)))
     (if (not request)
         (funcall fn arg info params executor-type)
-      (let* ((callback (and (functionp (cdr request)) (cdr request)))
+      (let* ((callback (plist-get (and (consp (cdr request)) (cdr request)) :callback))
              (params (assq-delete-all :anvil-worker (copy-sequence params)))
              ;; Without INFO, light info decides: resolving :var here would
              ;; run the blocks it names, then again wherever the block runs.
