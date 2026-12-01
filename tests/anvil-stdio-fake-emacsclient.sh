@@ -15,7 +15,9 @@
 # FAKE_TOOLS_COUNTS, counts separated by spaces, a reply to an
 # expression asking for the tool list's count begins with it, as
 # Anvil's does: the Nth call answers the Nth count, and later calls
-# the last.
+# the last.  With FAKE_TOOLS_FILE too, a count line asked to name the
+# file holding the count names that one after a tab, as
+# `anvil-server-tools-line' does.
 
 dir=${0%/*}
 printf 'emacsclient\n' >>"$dir/calls"
@@ -48,7 +50,11 @@ if [ -n "${FAKE_TOOLS_COUNTS:-}" ] && [[ $expr == *anvil-server-tools-generation
 	if [ "$n" -gt "${#counts[@]}" ]; then
 		n=${#counts[@]}
 	fi
-	count_line="anvil-tools:${counts[n - 1]}"$'\n'
+	count_line="anvil-tools:${counts[n - 1]}"
+	if [ -n "${FAKE_TOOLS_FILE:-}" ] && [[ $expr == *'(anvil-server-tools-line "'*'" t)'* ]]; then
+		count_line+=$'\t'"$FAKE_TOOLS_FILE"
+	fi
+	count_line+=$'\n'
 fi
 id=
 re='"id":(-?[0-9]+|"[^"]*")'

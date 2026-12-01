@@ -641,10 +641,67 @@ cached-fragment preload uses; nil SERVER-ID drops every entry."
 A tool registered anew or unregistered for good counts; registering one
 already there only adds a reference, so it does not.")
 
+(defcustom anvil-server-tools-generation-directory
+  (expand-file-name "anvil-tools" user-emacs-directory)
+  "Directory of the files holding each tool list's count for the stdio bridge.
+See `anvil-server-tools-line'."
+  :type 'directory
+  :group 'anvil-server)
+
+(defvar anvil-server--tools-generation-pending nil
+  "Server ids whose count file waits to be written.")
+
+(defvar anvil-server--tools-generation-timer nil
+  "Timer writing the count files of `anvil-server--tools-generation-pending'.")
+
+(defun anvil-server--tools-generation-file (server-id)
+  "Return the file holding the tool list count of SERVER-ID, a real id.
+The name holds this Emacs's `server-name', which emacsclient reaches it
+by, so that another Emacs on the host has files of its own."
+  (let ((safe (lambda (name) (replace-regexp-in-string "[^[:alnum:]._-]" "_" name))))
+    (expand-file-name
+     (format "%s-%s"
+             (funcall safe (file-name-nondirectory
+                            (format "%s" (if (boundp 'server-name) server-name "server"))))
+             (funcall safe server-id))
+     anvil-server-tools-generation-directory)))
+
+(defun anvil-server--write-tools-generation (server-id)
+  "Write the tool list count of SERVER-ID, a real id, to its file.
+Return the file, or nil when it could not be written."
+  (let ((file (anvil-server--tools-generation-file server-id))
+        (coding-system-for-write 'utf-8-unix)
+        (create-lockfiles nil)
+        (write-region-inhibit-fsync t))
+    (condition-case nil
+        (progn
+          (make-directory (file-name-directory file) t)
+          (write-region (format "%d\n" (gethash server-id anvil-server--tools-generations 0))
+                        nil file nil 'silent)
+          file)
+      (error nil))))
+
+(defun anvil-server--write-tools-generations ()
+  "Write the count of each server in `anvil-server--tools-generation-pending'.
+Only a file a bridge asked for is written: one that exists."
+  (setq anvil-server--tools-generation-timer nil)
+  (let ((pending anvil-server--tools-generation-pending))
+    (setq anvil-server--tools-generation-pending nil)
+    (dolist (server-id pending)
+      (when (file-exists-p (anvil-server--tools-generation-file server-id))
+        (anvil-server--write-tools-generation server-id)))))
+
 (defun anvil-server--tools-changed (server-id)
-  "Count a change of SERVER-ID's tool list."
+  "Count a change of SERVER-ID's tool list.
+An Emacs that runs interactively, as one emacsclient reaches does, also
+writes the count to its file shortly after, once for a burst of changes."
   (puthash server-id (1+ (gethash server-id anvil-server--tools-generations 0))
-           anvil-server--tools-generations))
+           anvil-server--tools-generations)
+  (unless noninteractive
+    (cl-pushnew server-id anvil-server--tools-generation-pending :test #'equal)
+    (unless anvil-server--tools-generation-timer
+      (setq anvil-server--tools-generation-timer
+            (run-with-timer 0.2 nil #'anvil-server--write-tools-generations)))))
 
 (defun anvil-server-tools-generation (server-id)
   "Return how many times the tool list of SERVER-ID changed in this Emacs.
@@ -653,6 +710,23 @@ difference between two counts means something: a transport that
 remembers the count at a client's last tools/list tells that client
 the list changed once the count differs.  The stdio bridge does."
   (gethash (anvil-server--resolve-id server-id) anvil-server--tools-generations 0))
+
+(defun anvil-server-tools-line (server-id &optional file)
+  "Return the line the stdio bridge begins each reply to SERVER-ID with.
+The line is \"anvil-tools:COUNT\" and a newline, COUNT being
+`anvil-server-tools-generation'.  The bridge measures changes from
+the count of the client's last tools/list, but a reply brings a count
+only when the client sends a request.  So with FILE non-nil, a tab and
+a file come before the newline: the file holds COUNT on a line, and
+this Emacs writes it again each time the count moves.  The bridge reads
+it while it waits for its client.  The file outlives this Emacs, so the
+next one writes it as well."
+  (let* ((real (anvil-server--resolve-id server-id))
+         (count (gethash real anvil-server--tools-generations 0))
+         (path (and file (anvil-server--write-tools-generation real))))
+    (if path
+        (format "anvil-tools:%d\t%s\n" count path)
+      (format "anvil-tools:%d\n" count))))
 
 (defun anvil-server--jsonrpc-response-from-result-json (id result-json)
   "Build a JSON-RPC response by wrapping a pre-encoded RESULT-JSON string.

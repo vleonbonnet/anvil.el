@@ -736,7 +736,8 @@ anvil_read_stdin_message() {
 	local line first
 	_anvil_msg_skip=0
 	_anvil_msg_framed=0
-	IFS= read -r line || return 1
+	anvil_read_line || return 1
+	line="$_anvil_line"
 	# T71: detect framing.  An MCP framed request begins with
 	# `Content-Length:' (case-insensitive); legacy line-delimited
 	# requests begin with `{'.
@@ -925,33 +926,62 @@ anvil_announce() {
 # it announces the list changed after that reply, once per count.  An
 # Emacs whose Anvil does not count sends no such line, and nothing is
 # announced.
+#
+# A client that sends nothing, such as one that only searches the tools
+# it listed, would never learn of a change.  So the first reply also
+# names a file after a tab, "anvil-tools:COUNT<TAB>FILE", which Emacs
+# rewrites with the count each time it moves (see
+# `anvil-server-tools-line').  While it waits for the client, the bridge
+# reads that file every ANVIL_TOOLS_POLL_SECONDS (default 2; 0 reads
+# none) with `read', starting no program, and announces a count that
+# moved as a reply would.  A file that disappears is asked for again.
+# Waiting with a timeout needs bash 4; older shells, and an Emacs that
+# names no file, wait for requests as before.
 
 _anvil_tools_count=""
 _anvil_tools_listed=""
 _anvil_tools_announced=""
+# The file Emacs keeps the count in, once a reply named it.
+_anvil_tools_file=""
+ANVIL_TOOLS_POLL_SECONDS=${ANVIL_TOOLS_POLL_SECONDS:-2}
+_anvil_can_poll=0
+if [ "${BASH_VERSINFO[0]}" -ge 4 ] &&
+	[[ $ANVIL_TOOLS_POLL_SECONDS =~ ^[0-9]*\.?[0-9]+$ ]] &&
+	[[ $ANVIL_TOOLS_POLL_SECONDS =~ [1-9] ]]; then
+	_anvil_can_poll=1
+fi
+# A reply that is the count line alone, the file included or not.
+_anvil_count_only_re=$'^anvil-tools:[0-9]+(\t[^\n]*)?$'
 
 # anvil_take_tools_count
 #
 # Removes the count line from the start of `formatted_response', if it
-# is there, into `_anvil_tools_count'; empties it otherwise.  The reply
-# to a notification is the count alone, its newline gone with the
-# decoding's command substitution.
+# is there, into `_anvil_tools_count'; empties it otherwise.  The file
+# the line names, if any, goes to `_anvil_tools_file'.  The reply to a
+# notification is the count line alone, its newline gone with the
+# decoding.
 anvil_take_tools_count() {
 	local head line
 	_anvil_tools_count=""
-	# Only its start is searched: a response can be megabytes long.
-	head="${formatted_response:0:64}"
+	# Only its start is searched: a response can be megabytes long.  The
+	# line is short, but a file's name may make it longer than a count.
+	head="${formatted_response:0:4096}"
 	[[ $head == anvil-tools:* ]] || return 0
 	if [[ $head == *$'\n'* ]]; then
 		line="${head%%$'\n'*}"
 		formatted_response="${formatted_response:${#line}+1}"
-	elif [[ $formatted_response =~ ^anvil-tools:[0-9]+$ ]]; then
+	elif [[ $formatted_response =~ $_anvil_count_only_re ]]; then
 		line="$formatted_response"
 		formatted_response=""
 	else
 		return 0
 	fi
-	_anvil_tools_count="${line#anvil-tools:}"
+	line="${line#anvil-tools:}"
+	if [[ $line == *$'\t'* ]]; then
+		_anvil_tools_file="${line#*$'\t'}"
+		line="${line%%$'\t'*}"
+	fi
+	_anvil_tools_count="$line"
 }
 
 # anvil_note_tools REQUEST
@@ -971,6 +1001,56 @@ anvil_note_tools() {
 		mcp_debug_log "TOOLS-CHANGED" "count=$_anvil_tools_count listed=$_anvil_tools_listed"
 		anvil_announce tools "$_anvil_framed"
 	fi
+}
+
+# anvil_poll_tools
+#
+# Announces the tool list changed when the count in `_anvil_tools_file'
+# moved since the client listed the tools, as `anvil_note_tools' does
+# after a reply.  A file being written, without its newline yet, is read
+# next time; a file gone is asked of Emacs again with the next request.
+# The count of the reply being answered, if any, is kept.
+anvil_poll_tools() {
+	local count replied="$_anvil_tools_count"
+	if ! IFS= read -r count 2>/dev/null <"$_anvil_tools_file"; then
+		[ -e "$_anvil_tools_file" ] || _anvil_tools_file=""
+		return 0
+	fi
+	[ -n "$_anvil_tools_listed" ] || return 0
+	[[ $count =~ ^[0-9]+$ ]] || return 0
+	_anvil_tools_count="$count"
+	anvil_note_tools ""
+	_anvil_tools_count="$replied"
+}
+
+# anvil_read_line
+#
+# Reads a line from standard input into `_anvil_line', returning as
+# `read' does.  While none comes, it polls the tool list's count every
+# ANVIL_TOOLS_POLL_SECONDS, once Emacs named its file.  `read' keeps the
+# part of a line it read before its timeout.
+anvil_read_line() {
+	local part rc
+	_anvil_line=""
+	if [ "$_anvil_can_poll" != 1 ] || [ -z "$_anvil_tools_file" ]; then
+		IFS= read -r _anvil_line
+		return
+	fi
+	while :; do
+		IFS= read -r -t "$ANVIL_TOOLS_POLL_SECONDS" part
+		rc=$?
+		_anvil_line+="$part"
+		if [ "$rc" -le 128 ]; then
+			return "$rc"
+		fi
+		anvil_poll_tools
+		if [ -z "$_anvil_tools_file" ]; then
+			IFS= read -r part
+			rc=$?
+			_anvil_line+="$part"
+			return "$rc"
+		fi
+	done
 }
 
 # --- Deferred answers ---------------------------------------------------
@@ -1101,8 +1181,14 @@ while anvil_read_message; do
 	# `anvil-server-transport-relists' that it announces lists changed,
 	# `anvil-server-transport-listens' that it serves their subscriptions,
 	# and `anvil-server-transport-pid' its process (see The bridge's process).
-	# The reply starts with the tool list's count (see Tool list changes).
-	elisp_expr="(base64-encode-string (encode-coding-string (concat (if (fboundp 'anvil-server-tools-generation) (format \"anvil-tools:%s\\n\" (anvil-server-tools-generation \"$SERVER_ID\")) \"\") (or (let ((anvil-server-deferrable t) (anvil-server-transport-relists t) (anvil-server-transport-listens t) (anvil-server-transport-pid $_anvil_pid)) (anvil-server-process-jsonrpc (base64-decode-string \"$base64_input\") \"$SERVER_ID\")) \"\")) 'utf-8 t) t)"
+	# The reply starts with the tool list's count, and the file holding it
+	# until the bridge knows it (see Tool list changes).
+	if [ "$_anvil_can_poll" = 1 ] && [ -z "$_anvil_tools_file" ]; then
+		_anvil_want_file=t
+	else
+		_anvil_want_file=nil
+	fi
+	elisp_expr="(base64-encode-string (encode-coding-string (concat (cond ((fboundp 'anvil-server-tools-line) (anvil-server-tools-line \"$SERVER_ID\" $_anvil_want_file)) ((fboundp 'anvil-server-tools-generation) (format \"anvil-tools:%s\\n\" (anvil-server-tools-generation \"$SERVER_ID\"))) (t \"\")) (or (let ((anvil-server-deferrable t) (anvil-server-transport-relists t) (anvil-server-transport-listens t) (anvil-server-transport-pid $_anvil_pid)) (anvil-server-process-jsonrpc (base64-decode-string \"$base64_input\") \"$SERVER_ID\")) \"\")) 'utf-8 t) t)"
 
 	# Get response from emacsclient (with retry across daemon restarts,
 	# and across Emacs errors for a request that only reads).  The rc is

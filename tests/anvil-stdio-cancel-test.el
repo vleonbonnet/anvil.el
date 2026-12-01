@@ -13,9 +13,11 @@
 ;; lists again, and answer the later request.  They run the real
 ;; anvil-stdio.sh against tests/anvil-stdio-fake-emacsclient.sh, so
 ;; they need only bash and coreutils and run on MS-Windows (MSYS2) as
-;; well.  Others check the announcements of a changed tool list and the
-;; process each request names (`anvil-server-transport-pid'), and the
-;; last which programs a request starts.
+;; well.  Others check the announcements of a changed tool list, after a
+;; reply or from the file Emacs keeps its count in while the client
+;; sends nothing, the process each request names
+;; (`anvil-server-transport-pid'), and which programs a request and the
+;; reads of that file start.
 
 ;;; Code:
 
@@ -350,6 +352,188 @@ the Windows one, not the emulation's."
                        "notifications/tools/list_changed")))
       (should-not (anvil-stdio-cancel-test--subscription (car (last messages)))))))
 
+(defun anvil-stdio-cancel-test--await (process output predicate)
+  "Wait up to 30 s for PREDICATE to hold of the messages PROCESS wrote to OUTPUT.
+Return the messages."
+  (let ((deadline (+ (float-time) 30))
+        (messages nil))
+    (while (and (< (float-time) deadline)
+                (not (funcall predicate messages)))
+      (accept-process-output process 0.05)
+      (setq messages (anvil-stdio-cancel-test--parse
+                      (with-current-buffer output (buffer-string)))))
+    messages))
+
+(defun anvil-stdio-cancel-test--linger (process output seconds)
+  "Read what PROCESS writes to OUTPUT for SECONDS; return all its messages."
+  (let ((deadline (+ (float-time) seconds)))
+    (while (< (float-time) deadline)
+      (accept-process-output process 0.05)))
+  (anvil-stdio-cancel-test--parse (with-current-buffer output (buffer-string))))
+
+(defmacro anvil-stdio-cancel-test--with-bridge (spec &rest body)
+  "Run BODY with a bridge reading a pipe left open, in a scratch directory.
+SPEC is (PROCESS OUTPUT DIR ENV): PROCESS is bound to the bridge, run
+with ENV entries added to the fake's, OUTPUT to the buffer of its
+standard output, and DIR to the directory of the fake.  The bridge
+gets the end of its input, then is killed if still running."
+  (declare (indent 1))
+  (let ((process (nth 0 spec)) (output (nth 1 spec)) (dir (nth 2 spec)) (extra (nth 3 spec)))
+    `(anvil-stdio-cancel-test--with-fake (,dir env bash)
+       (let* ((process-environment (append ,extra env process-environment))
+              (,output (generate-new-buffer " *anvil-stdio-poll-out*"))
+              (,process (make-process :name "anvil-stdio-poll" :buffer ,output
+                                      :stderr (get-buffer-create " *anvil-stdio-poll-err*")
+                                      :sentinel #'ignore
+                                      :connection-type 'pipe :noquery t
+                                      :command (list bash anvil-stdio-cancel-test--script
+                                                     "--server-id=test"))))
+         (unwind-protect
+             (progn ,@body)
+           (when (process-live-p ,process)
+             (process-send-eof ,process)
+             (let ((deadline (+ (float-time) 5)))
+               (while (and (process-live-p ,process) (< (float-time) deadline))
+                 (accept-process-output ,process 0.05))))
+           (when (process-live-p ,process)
+             (delete-process ,process))
+           (kill-buffer ,output)
+           (kill-buffer " *anvil-stdio-poll-err*"))))))
+
+(defun anvil-stdio-cancel-test--write-count (file count)
+  "Write COUNT to FILE, as Emacs writes a tool list's count."
+  (let ((coding-system-for-write 'utf-8-unix))
+    (write-region (format "%d\n" count) nil file nil 'silent)))
+
+(ert-deftest anvil-stdio-cancel-test/tools-changed-while-idle ()
+  "A count that moves in Emacs's file is announced while the client sends nothing.
+The client lists the tools once.  Emacs then registers a tool and
+writes the count to the file its first reply named, and the bridge
+announces the change without waiting for a request.  The first
+request alone asks Emacs for the file."
+  (let ((count-file nil))
+    (anvil-stdio-cancel-test--with-bridge
+        (process output dir (list "FAKE_TOOLS_COUNTS=0 1" "ANVIL_TOOLS_POLL_SECONDS=0.1"
+                                  (concat "FAKE_TOOLS_FILE="
+                                          (setq count-file (make-temp-file "anvil-stdio-count-")))))
+      (unwind-protect
+          (progn
+            (anvil-stdio-cancel-test--write-count count-file 0)
+            (process-send-string process (anvil-stdio-cancel-test--input
+                                          (anvil-stdio-cancel-test--listen
+                                           "\"listen:0\"" "{\"toolsListChanged\":true}")
+                                          (anvil-stdio-cancel-test--request 1 "tools/list")))
+            (should (anvil-stdio-cancel-test--answer
+                     (anvil-stdio-cancel-test--await
+                      process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 1)))
+                     1))
+            ;; Unchanged, the count is not announced.
+            (should (equal (anvil-stdio-cancel-test--sequence
+                            (anvil-stdio-cancel-test--linger process output 0.5))
+                           '("notifications/subscriptions/acknowledged" 1)))
+            (anvil-stdio-cancel-test--write-count count-file 1)
+            (anvil-stdio-cancel-test--await
+             process output (lambda (messages) (cdr (anvil-stdio-cancel-test--methods messages))))
+            ;; Once only, however many times the file is read, on the subscription.
+            (let ((messages (anvil-stdio-cancel-test--linger process output 0.5)))
+              (should (equal (anvil-stdio-cancel-test--sequence messages)
+                             '("notifications/subscriptions/acknowledged" 1
+                               "notifications/tools/list_changed")))
+              (should (equal (anvil-stdio-cancel-test--subscription (car (last messages)))
+                             "listen:0")))
+            ;; The client lists again; the bridge measures from that count.
+            (process-send-string process (anvil-stdio-cancel-test--input
+                                          (anvil-stdio-cancel-test--request 2 "tools/list")))
+            (anvil-stdio-cancel-test--await
+             process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 2)))
+            (should (equal (anvil-stdio-cancel-test--sequence
+                            (anvil-stdio-cancel-test--linger process output 0.5))
+                           '("notifications/subscriptions/acknowledged" 1
+                             "notifications/tools/list_changed" 2)))
+            (let ((expressions (with-temp-buffer
+                                 (insert-file-contents (expand-file-name "expressions" dir))
+                                 (split-string (buffer-string) "\n" t))))
+              (should (= (length expressions) 2))
+              (should (string-search "(anvil-server-tools-line \"test\" t)" (car expressions)))
+              (should (string-search "(anvil-server-tools-line \"test\" nil)" (cadr expressions)))))
+        (delete-file count-file)))))
+
+(ert-deftest anvil-stdio-cancel-test/line-across-polls ()
+  "A request whose line comes in parts, across reads of the count, is answered whole."
+  (let ((count-file nil))
+    (anvil-stdio-cancel-test--with-bridge
+        (process output dir (list "FAKE_TOOLS_COUNTS=0" "ANVIL_TOOLS_POLL_SECONDS=0.1"
+                                  (concat "FAKE_TOOLS_FILE="
+                                          (setq count-file (make-temp-file "anvil-stdio-count-")))))
+      (unwind-protect
+          (progn
+            (anvil-stdio-cancel-test--write-count count-file 0)
+            (process-send-string process (anvil-stdio-cancel-test--input
+                                          (anvil-stdio-cancel-test--request 1 "tools/list")))
+            (anvil-stdio-cancel-test--await
+             process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 1)))
+            (process-send-string process "{\"method\":\"ping\",\"jsonrpc\":")
+            (anvil-stdio-cancel-test--linger process output 0.5)
+            (process-send-string process "\"2.0\",\"id\":2}\n")
+            (anvil-stdio-cancel-test--await
+             process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 2)))
+            (should (equal (anvil-stdio-cancel-test--sequence
+                            (anvil-stdio-cancel-test--linger process output 0.3))
+                           '(1 2)))
+            (should (equal (car (last (with-temp-buffer
+                                        (insert-file-contents (expand-file-name "requests" dir))
+                                        (split-string (buffer-string) "\n" t))))
+                           (anvil-stdio-cancel-test--request 2 "ping"))))
+        (delete-file count-file)))))
+
+(ert-deftest anvil-stdio-cancel-test/file-gone-asked-again ()
+  "A count file that disappears is asked of Emacs again with the next request."
+  (let ((count-file nil))
+    (anvil-stdio-cancel-test--with-bridge
+        (process output dir (list "FAKE_TOOLS_COUNTS=0" "ANVIL_TOOLS_POLL_SECONDS=0.1"
+                                  (concat "FAKE_TOOLS_FILE="
+                                          (setq count-file (make-temp-file "anvil-stdio-count-")))))
+      (unwind-protect
+          (progn
+            (anvil-stdio-cancel-test--write-count count-file 0)
+            (process-send-string process (anvil-stdio-cancel-test--input
+                                          (anvil-stdio-cancel-test--request 1 "tools/list")))
+            (anvil-stdio-cancel-test--await
+             process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 1)))
+            (delete-file count-file)
+            (anvil-stdio-cancel-test--linger process output 0.5)
+            (process-send-string process (anvil-stdio-cancel-test--input
+                                          (anvil-stdio-cancel-test--request 2 "ping")))
+            (anvil-stdio-cancel-test--await
+             process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 2)))
+            (should (equal (anvil-stdio-cancel-test--sequence
+                            (anvil-stdio-cancel-test--linger process output 0.3))
+                           '(1 2)))
+            (let ((expressions (with-temp-buffer
+                                 (insert-file-contents (expand-file-name "expressions" dir))
+                                 (split-string (buffer-string) "\n" t))))
+              (should (= (length expressions) 2))
+              (dolist (expression expressions)
+                (should (string-search "(anvil-server-tools-line \"test\" t)" expression)))))
+        (when (file-exists-p count-file)
+          (delete-file count-file))))))
+
+(ert-deftest anvil-stdio-cancel-test/no-file-no-poll ()
+  "An Emacs that names no file is asked for one on each request, and nothing is announced."
+  (anvil-stdio-cancel-test--with-fake (dir env bash)
+    (let ((messages (anvil-stdio-cancel-test--run
+                     (append (list "FAKE_TOOLS_COUNTS=0 0" "ANVIL_TOOLS_POLL_SECONDS=0.1") env) bash
+                     (anvil-stdio-cancel-test--input
+                      (anvil-stdio-cancel-test--request 1 "tools/list")
+                      (anvil-stdio-cancel-test--request 2 "ping"))))
+          (expressions (with-temp-buffer
+                         (insert-file-contents (expand-file-name "expressions" dir))
+                         (split-string (buffer-string) "\n" t))))
+      (should (equal (anvil-stdio-cancel-test--sequence messages) '(1 2)))
+      (should (= (length expressions) 2))
+      (dolist (expression expressions)
+        (should (string-search "(anvil-server-tools-line \"test\" t)" expression))))))
+
 (ert-deftest anvil-stdio-cancel-test/programs-per-request ()
   "A request starts base64, timeout, emacsclient and base64 again, and no other program.
 Starting a program costs about 0.1 s under MSYS2, and the bridge's
@@ -386,6 +570,59 @@ programs it may start, and the fake emacsclient."
                                (apply #'append
                                       (make-list 3 '("base64" "timeout" "emacsclient" "base64")))
                                '("rm"))))))))
+
+(ert-deftest anvil-stdio-cancel-test/polls-start-no-program ()
+  "Reading the tool list's count while waiting for the client starts no program.
+The bridge waits a second, reading the count about twenty times, then
+announces a change; only the request starts programs."
+  (let ((count-file (make-temp-file "anvil-stdio-count-")))
+    (unwind-protect
+        (anvil-stdio-cancel-test--with-fake (dir env bash)
+          (let* ((programs (anvil-stdio-cancel-test--programs bash dir))
+                 (posix-bash (cdr (assoc "bash" programs)))
+                 (calls (expand-file-name "calls" dir)))
+            (unless (cdr (assoc "timeout" programs))
+              (ert-skip "timeout unavailable"))
+            (dolist (name '("base64" "timeout" "rm"))
+              (anvil-stdio-cancel-test--write-script
+               (expand-file-name name dir) posix-bash
+               (format "printf '%%s\\n' %s >>\"${0%%/*}/calls\"" name)
+               (format "exec %s \"$@\"" (cdr (assoc name programs)))))
+            (anvil-stdio-cancel-test--write-count count-file 0)
+            (let* ((process-environment
+                    (append (list (concat "PATH=" dir) "ANVIL_EMACSCLIENT_TIMEOUT=30"
+                                  "FAKE_TOOLS_COUNTS=0" "ANVIL_TOOLS_POLL_SECONDS=0.05"
+                                  (concat "FAKE_TOOLS_FILE=" count-file))
+                            env process-environment))
+                   (output (generate-new-buffer " *anvil-stdio-programs-out*"))
+                   (process (make-process :name "anvil-stdio-programs" :buffer output
+                                          :sentinel #'ignore :connection-type 'pipe :noquery t
+                                          :command (list bash anvil-stdio-cancel-test--script
+                                                         "--server-id=test"))))
+              (unwind-protect
+                  (progn
+                    (process-send-string process (anvil-stdio-cancel-test--input
+                                                  (anvil-stdio-cancel-test--request 1 "tools/list")))
+                    (anvil-stdio-cancel-test--await
+                     process output (lambda (messages) (anvil-stdio-cancel-test--answer messages 1)))
+                    (anvil-stdio-cancel-test--linger process output 1)
+                    (anvil-stdio-cancel-test--write-count count-file 1)
+                    (should (anvil-stdio-cancel-test--methods
+                             (anvil-stdio-cancel-test--await
+                              process output #'anvil-stdio-cancel-test--methods)))
+                    (process-send-eof process)
+                    (let ((deadline (+ (float-time) 10)))
+                      (while (and (process-live-p process) (< (float-time) deadline))
+                        (accept-process-output process 0.05)))
+                    (should-not (process-live-p process))
+                    (should (equal (with-temp-buffer
+                                     (insert-file-contents calls)
+                                     (split-string (buffer-string) "\n" t))
+                                   '("base64" "base64" "timeout" "emacsclient" "base64" "rm"))))
+                (when (process-live-p process)
+                  (delete-process process))
+                (kill-buffer output)))))
+      (delete-file count-file))))
 
 (provide 'anvil-stdio-cancel-test)
 ;;; anvil-stdio-cancel-test.el ends here

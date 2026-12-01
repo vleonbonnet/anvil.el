@@ -356,6 +356,62 @@ MCP Parameters:
       (remhash server-id anvil-server--tools-generations)
       (anvil-server--tools-list-cache-invalidate server-id))))
 
+(ert-deftest anvil-test-tools-line-names-its-file ()
+  "The count line names, when asked, the file holding the count, which a change rewrites.
+Only an Emacs a bridge reaches writes it: not one in batch, and only a
+file a bridge asked for."
+  (require 'server)
+  (defun anvil-test--line-tool ()
+    "Return ok."
+    "ok")
+  (let* ((server-id "anvil-test-line")
+         (anvil-server-tools-generation-directory (make-temp-file "anvil-test-line-" t))
+         (anvil-server-id-aliases (cons (cons "anvil-test-line-alias" server-id)
+                                        anvil-server-id-aliases))
+         (server-name "anvil-test-server")
+         (file (expand-file-name "anvil-test-server-anvil-test-line"
+                                 anvil-server-tools-generation-directory))
+         (contents (lambda ()
+                     (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+    (unwind-protect
+        (let ((start (anvil-server-tools-generation server-id)))
+          (should (equal (anvil-server-tools-line server-id)
+                         (format "anvil-tools:%d\n" start)))
+          (should-not (file-exists-p file))
+          ;; In batch, nothing is written.
+          (anvil-server-register-tool #'anvil-test--line-tool
+                                      :id "line" :description "Line" :server-id server-id)
+          (should-not anvil-server--tools-generation-pending)
+          (should (equal (anvil-server-tools-line "anvil-test-line-alias" t)
+                         (format "anvil-tools:%d\t%s\n" (1+ start) file)))
+          (should (equal (funcall contents) (format "%d\n" (1+ start))))
+          (let ((noninteractive nil))
+            (anvil-server-unregister-tool "line" server-id))
+          (should (equal anvil-server--tools-generation-pending (list server-id)))
+          (should (timerp anvil-server--tools-generation-timer))
+          ;; The file keeps the count until the timer writes it.
+          (should (equal (funcall contents) (format "%d\n" (1+ start))))
+          (cancel-timer anvil-server--tools-generation-timer)
+          (anvil-server--write-tools-generations)
+          (should (equal (funcall contents) (format "%d\n" (+ 2 start))))
+          (should-not anvil-server--tools-generation-pending)
+          ;; A file no bridge asked for is not created.
+          (delete-file file)
+          (let ((noninteractive nil))
+            (anvil-server-register-tool #'anvil-test--line-tool
+                                        :id "line" :description "Line" :server-id server-id))
+          (cancel-timer anvil-server--tools-generation-timer)
+          (anvil-server--write-tools-generations)
+          (should-not (file-exists-p file)))
+      (when (timerp anvil-server--tools-generation-timer)
+        (cancel-timer anvil-server--tools-generation-timer))
+      (setq anvil-server--tools-generation-timer nil
+            anvil-server--tools-generation-pending nil)
+      (remhash server-id anvil-server--tools)
+      (remhash server-id anvil-server--tools-generations)
+      (anvil-server--tools-list-cache-invalidate server-id)
+      (delete-directory anvil-server-tools-generation-directory t))))
+
 (ert-deftest anvil-test-schema-cache-signature-does-not-read-docstring ()
   "Signature construction must be stable before cache lookup."
   (cl-letf (((symbol-function 'documentation)
