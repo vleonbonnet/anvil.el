@@ -108,6 +108,21 @@ would load packages compiled for this one."
   "Seconds a worker may take to load its init and answer."
   :type 'natnum)
 
+(defcustom anvil-babel-spawn-functions nil
+  "Functions deciding whether a worker may start now.
+Each is called with no argument; when any returns nil, no worker starts,
+and a block waiting for one waits for the next check, a second later.
+For a configuration that must be in a state a worker can load, such as
+an init file generated from another that changed since."
+  :type 'hook)
+
+(defcustom anvil-babel-config-quiet 600
+  "Seconds without a change to a configuration file before a warm worker starts.
+The files are those of `anvil-babel-config-files'.  A worker replaced
+while they keep changing would be stale again soon.  A block waiting for
+a worker starts one at once."
+  :type 'natnum)
+
 (defcustom anvil-babel-spawn-failure-limit 2
   "Consecutive workers that may fail to start before queued blocks fail."
   :type 'natnum)
@@ -536,11 +551,28 @@ off, exit."
   (let (worker)
     (while (and anvil-babel--queue (setq worker (anvil-babel--free-worker)))
       (anvil-babel--start-run (pop anvil-babel--queue) worker)))
-  (when anvil-babel-mode
+  (when (and anvil-babel-mode anvil-babel--queue (anvil-babel--may-spawn-p))
     (let ((starting (seq-count (lambda (worker) (eq (anvil-babel--worker-state worker) 'starting))
                                anvil-babel--workers)))
       (dotimes (_ (max 0 (- (length anvil-babel--queue) starting)))
         (anvil-babel--spawn)))))
+
+(defun anvil-babel--may-spawn-p ()
+  "Return non-nil when a worker may start now.
+That is when every function of `anvil-babel-spawn-functions' allows it."
+  (run-hook-with-args-until-failure 'anvil-babel-spawn-functions))
+
+(defun anvil-babel--config-quiet-p ()
+  "Return non-nil when the configuration stopped changing.
+That is when no file of `anvil-babel-config-files' changed in the last
+`anvil-babel-config-quiet' seconds."
+  (let ((latest (seq-reduce
+                 (lambda (latest file)
+                   (if-let* ((attributes (file-attributes file)))
+                       (max latest (float-time (file-attribute-modification-time attributes)))
+                     latest))
+                 (anvil-babel--config-files) 0)))
+    (> (- (float-time) latest) anvil-babel-config-quiet)))
 
 (defun anvil-babel--start-run (run worker)
   "Have WORKER run RUN."
@@ -762,6 +794,9 @@ Called through emacsclient in a worker; return t."
   (condition-case err
       (progn
         (anvil-babel--check-starting)
+        ;; Blocks wait while `anvil-babel-spawn-functions' refuse a worker.
+        (when anvil-babel--queue
+          (anvil-babel--pump))
         (when (> (- (float-time) anvil-babel--last-sweep) 60)
           (setq anvil-babel--last-sweep (float-time))
           (anvil-babel--sweep))
@@ -786,7 +821,7 @@ Called through emacsclient in a worker; return t."
                 (> (- (float-time) (anvil-babel--worker-last-used (car idle)))
                    anvil-babel-idle-exit))
       (anvil-babel--stop (pop idle))))
-  (when anvil-babel-mode
+  (when (and anvil-babel-mode (anvil-babel--config-quiet-p) (anvil-babel--may-spawn-p))
     (let ((warm (seq-count (lambda (worker)
                              (memq (anvil-babel--worker-state worker) '(starting ready)))
                            anvil-babel--workers)))

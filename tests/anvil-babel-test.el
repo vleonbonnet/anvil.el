@@ -219,6 +219,51 @@ ARG, INFO and EXECUTOR-TYPE are those of the call."
         (advice-remove 'org-babel-execute-src-block #'anvil-babel--execute-advice)))
     (should (= (plist-get outcome :value) 3))))
 
+;;;; When workers start
+
+(defmacro anvil-babel-test--with-spawn-stub (&rest body)
+  "Run BODY with the mode on and an empty pool.
+`anvil-babel--spawn' only counts its calls, in `spawned'."
+  (declare (indent 0))
+  `(let ((anvil-babel--workers nil)
+         (anvil-babel--queue nil)
+         (anvil-babel-mode t)
+         (spawned 0))
+     (cl-letf (((symbol-function 'anvil-babel--spawn) (lambda () (cl-incf spawned) nil)))
+       ,@body)))
+
+(ert-deftest anvil-babel-test-spawn-functions-hold-workers ()
+  "A queued block starts no worker while a spawn function refuses, and one once it allows."
+  (anvil-babel-test--with-spawn-stub
+    (let* ((allowed nil)
+           (anvil-babel-spawn-functions (list (lambda () allowed))))
+      (setq anvil-babel--queue (list (anvil-babel--run-create :id 1 :label "waiting")))
+      (anvil-babel--pump)
+      (should (= spawned 0))
+      (setq allowed t)
+      (anvil-babel--pump)
+      (should (= spawned 1)))))
+
+(ert-deftest anvil-babel-test-warm-pool-waits-for-quiet-config ()
+  "The warm pool starts no worker until the configuration stopped changing."
+  (let ((file (make-temp-file "anvil-babel-config-")))
+    (unwind-protect
+        (anvil-babel-test--with-spawn-stub
+          (let ((anvil-babel-config-files (list file))
+                (anvil-babel-keep-warm 1)
+                (anvil-babel-config-quiet 600)
+                (anvil-babel-spawn-functions nil))
+            (anvil-babel--sweep)
+            (should (= spawned 0))
+            (set-file-times file (time-subtract nil 3600))
+            (anvil-babel--sweep)
+            (should (= spawned 1))
+            ;; A refusing spawn function holds the warm pool too.
+            (let ((anvil-babel-spawn-functions (list #'ignore)))
+              (anvil-babel--sweep)
+              (should (= spawned 1)))))
+      (delete-file file))))
+
 ;;;; Real workers
 
 (defvar anvil-babel-test--server-dir nil
