@@ -559,8 +559,29 @@ post-write resync warnings (see `anvil-file-resync-buffer')."
       (setq warnings (append warnings (anvil--write-current-buffer-to abs))))
     (list :replaced count :file abs :warnings warnings)))
 
+(defun anvil-file--search-exact-case (regexp &optional bound)
+  "Search forward for REGEXP up to BOUND without ignoring case.
+Move point after the match and return it, or return nil without one.
+For a REGEXP made from literal text of the caller."
+  (let ((case-fold-search nil))
+    (re-search-forward regexp bound t)))
+
+(defun anvil-file--replace-literal (old new max-count)
+  "Replace the exact text OLD with NEW in the current buffer.
+If MAX-COUNT is non-nil, stop after that many replacements.
+Return the number of replacements made."
+  (goto-char (point-min))
+  (let ((case-fold-search nil)
+        (count 0))
+    (while (and (or (null max-count) (< count max-count))
+                (search-forward old nil t))
+      (replace-match new t t)
+      (cl-incf count))
+    count))
+
 (defun anvil-file-replace-string (path old-string new-string &optional max-count)
   "In PATH, replace literal OLD-STRING with NEW-STRING.
+OLD-STRING matches in its exact case.
 If MAX-COUNT is non-nil, stop after that many replacements.
 Returns (:replaced N :file PATH :warnings LIST).  Errors if 0
 replacements were made.  Pass MAX-COUNT 1 to assert exactly-one
@@ -574,14 +595,10 @@ is automatically reverted to match disk, and a buffer with
 unsaved edits is left alone and reported in :warnings."
   (let* ((abs (anvil--prepare-path path))
          (warnings (anvil-file-warn-if-diverged abs))
-         (count 0))
+         count)
     (with-temp-buffer
       (anvil--insert-file abs)
-      (goto-char (point-min))
-      (while (and (search-forward old-string nil t)
-                  (or (null max-count) (< count max-count)))
-        (replace-match new-string t t)
-        (cl-incf count))
+      (setq count (anvil-file--replace-literal old-string new-string max-count))
       (when (zerop count)
         (error "my-cc: string not found in %s: %s" abs old-string))
       (setq warnings (append warnings (anvil--write-current-buffer-to abs))))
@@ -1590,15 +1607,9 @@ plus post-write resync warnings (see `anvil-file-resync-buffer')."
              (let ((old (anvil-file--batch-get op 'old))
                    (new (anvil-file--batch-get op 'new))
                    (limit (anvil-file--batch-get-number op 'max-count)))
-               (goto-char (point-min))
-               (let ((count 0))
-                 (while (and (search-forward old nil t)
-                             (or (null limit) (< count limit)))
-                   (replace-match new t t)
-                   (cl-incf count))
-                 (when (zerop count)
-                   (error "batch: replace not found: %s"
-                          (truncate-string-to-width old 80))))))
+               (when (zerop (anvil-file--replace-literal old new limit))
+                 (error "batch: replace not found: %s"
+                        (truncate-string-to-width old 80)))))
             ("replace-regexp"
              (let ((pattern (anvil-file--batch-get op 'pattern))
                    (replacement (anvil-file--batch-get op 'replacement))
@@ -1788,7 +1799,7 @@ Returns plist (:added N :skipped M :overwritten K :file PATH
                         (new-value-literal
                          (concat "\"" (anvil--json-escape-string v) "\"")))
                    (goto-char (point-min))
-                   (if (re-search-forward pat nil t)
+                   (if (anvil-file--search-exact-case pat)
                        (progn
                          (replace-match (concat "\\1"
                                                 (replace-regexp-in-string
@@ -1859,10 +1870,8 @@ Returns plist:
       ;; tolerated via forced anchoring).
       (goto-char (point-min))
       (let ((target-line (string-trim-right import-line)))
-        (if (re-search-forward (concat "^"
-                                       (regexp-quote target-line)
-                                       "$")
-                               nil t)
+        (if (anvil-file--search-exact-case
+             (concat "^" (regexp-quote target-line) "$"))
             (list :inserted nil :already-present t
                   :line (line-number-at-pos) :file abs
                   :warnings warnings)
@@ -2271,7 +2280,7 @@ Implementation notes:
         (dolist (region (anvil-file--collect-scope-regions scope-regex))
           (save-excursion
             (goto-char (car region))
-            (while (re-search-forward lookup-pat (cdr region) t)
+            (while (anvil-file--search-exact-case lookup-pat (cdr region))
               (let* ((quote-open (1- (match-end 0)))
                      (value-end (anvil-file--ts-string-end quote-open)))
                 (when value-end
@@ -2306,7 +2315,8 @@ Implementation notes:
                                    (line-end-position))))
                             (cond
                              ;; ADD-KEY already present in this block.
-                             ((string-match-p add-key-pat block-text)
+                             ((let ((case-fold-search nil))
+                                (string-match-p add-key-pat block-text))
                               (pcase on-existing
                                 ('skip (cl-incf skipped))
                                 ('error
@@ -2321,8 +2331,8 @@ in block (file %s, line %d) — pass :on-existing 'skip or 'overwrite"
                                         (find-pos
                                          (save-excursion
                                            (goto-char brace-start)
-                                           (when (re-search-forward
-                                                  existing-pat brace-end t)
+                                           (when (anvil-file--search-exact-case
+                                                  existing-pat brace-end)
                                              (point)))))
                                    (when find-pos
                                      (let* ((existing-end

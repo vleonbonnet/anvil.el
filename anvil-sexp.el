@@ -624,6 +624,7 @@ will refine via the Doc 11 index."
        (let* ((forms (anvil-sexp--read-current-buffer))
               (regex (concat "\\_<" (regexp-quote sym-name) "\\_>"))
               (defun-name-positions (make-hash-table :test 'eql))
+              (case-fold-search nil)
               (hits nil))
          ;; Pass 1: mark defun-name positions via the sexp metadata.
          ;; Restricted to function-like forms — variable-binding forms
