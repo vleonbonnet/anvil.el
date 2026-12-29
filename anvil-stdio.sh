@@ -17,6 +17,9 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 set -eu -o pipefail
+# Bash remembers where it found each program.  The bridge runs for days,
+# and a package update that moves one would fail every later request.
+shopt -s checkhash
 
 # Default values
 INIT_FUNCTION=""

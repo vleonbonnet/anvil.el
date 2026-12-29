@@ -571,6 +571,27 @@ programs it may start, and the fake emacsclient."
                                       (make-list 3 '("base64" "timeout" "emacsclient" "base64")))
                                '("rm"))))))))
 
+(ert-deftest anvil-stdio-cancel-test/program-moved ()
+  "The bridge goes on once an update removes a program from where it found it.
+The base64 found first on PATH deletes itself as it runs, leaving the
+one in the next directory."
+  (anvil-stdio-cancel-test--with-fake (dir env bash)
+    (let* ((programs (anvil-stdio-cancel-test--programs bash dir))
+           (posix-bash (cdr (assoc "bash" programs)))
+           (old (expand-file-name "base64" dir)))
+      (anvil-stdio-cancel-test--write-script
+       old posix-bash
+       (format "[ $# -gt 0 ] || %s -f \"$0\"" (cdr (assoc "rm" programs)))
+       (format "exec %s \"$@\"" (cdr (assoc "base64" programs))))
+      (let ((messages (anvil-stdio-cancel-test--run
+                       env bash
+                       (anvil-stdio-cancel-test--input
+                        (anvil-stdio-cancel-test--request 1 "ping")
+                        (anvil-stdio-cancel-test--request 2 "ping")))))
+        (should-not (file-exists-p old))
+        (should (anvil-stdio-cancel-test--answer messages 1))
+        (should (anvil-stdio-cancel-test--answer messages 2))))))
+
 (ert-deftest anvil-stdio-cancel-test/polls-start-no-program ()
   "Reading the tool list's count while waiting for the client starts no program.
 The bridge waits a second, reading the count about twenty times, then
