@@ -1389,35 +1389,6 @@ Assumes point is in an Org buffer."
     (org-back-to-heading t)
     (org-current-level)))
 
-
-(defun anvil-org--get-heading-body-bounds ()
-  "Return (BEGIN . END) for the body of the heading at point.
-The body begins after the heading line and any metadata (planning
-line, properties drawer, logbook drawer, etc), and ends before the
-first child heading (if any) or the end of the subtree.
-Properly handles headings with no body content.
-Assumes point is at a heading line."
-  (org-back-to-heading t)
-  ;; body-begin: after heading + planline/drawers, excluding blank lines
-  (forward-line 1)
-  ;; Skip over metadata (planning line + property drawers + logbook, etc)
-  ;; We use org-end-of-meta-data WITHOUT the FULL arg to stay in this heading
-  (org-end-of-meta-data nil)
-  ;; Now we might be on a blank line; skip those without crossing to next heading
-  (while (and (not (eobp))
-              (not (looking-at org-outline-regexp-bol))
-              (looking-at "^[[:space:]]*$"))
-    (forward-line 1))
-  (let ((body-start (point)))
-    ;; body-end: start of first child or end of subtree
-    (let ((body-end (save-excursion
-                      (if (org-goto-first-child)
-                          (line-beginning-position)
-                        (org-back-to-heading t)
-                        (org-end-of-subtree t t)
-                        (point)))))
-      (cons body-start body-end))))
-
 (defun anvil-org--validate-new-heading-position (after-uri position)
   "Signal a validation error unless AFTER-URI and POSITION can combine.
 POSITION must be nil, empty or \"first\", and \"first\" excludes a
@@ -1490,7 +1461,7 @@ if nil, positions at end of parent's subtree.
 Throws validation error if AFTER-URI is invalid or sibling not found."
   (anvil-org--validate-new-heading-position after-uri position)
   (if (equal position "first")
-       (progn (org-back-to-heading t) (let ((bounds (anvil-org--get-heading-body-bounds))) (goto-char (car bounds))))
+      (progn (org-back-to-heading t) (org-end-of-meta-data t))
     (if (and after-uri (not (string-empty-p after-uri)))
         (progn
           ;; Parse afterUri to get the ID
@@ -2151,17 +2122,14 @@ MCP Parameters:
                 (anvil-org--validate-body-no-headlines
                  new_body (org-current-level))
 
-                ;; Get body boundaries using helper (handles empty headings correctly)
-                (let* ((bounds (anvil-org--get-heading-body-bounds))
-                       (body-begin (car bounds))
-                       (body-end (cdr bounds))
-                       (body-content nil)
-                       (occurrence-count 0))
+                ;; Skip past headline and properties
+                (org-end-of-meta-data t)
 
-                  ;; Extract body content
-                  (setq body-content
-                        (buffer-substring-no-properties body-begin body-end))
-
+                ;; Get body boundaries
+                (let ((body-begin (point))
+                      (body-end nil)
+                      (body-content nil)
+                      (occurrence-count 0))
 
                   ;; Find end of body (before next headline or end of subtree)
                   (save-excursion
