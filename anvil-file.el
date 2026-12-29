@@ -43,6 +43,7 @@
 (require 'org)
 (require 'anvil-disk)
 (require 'anvil-server)   ; provides `anvil-server-with-error-handling' macro
+(require 'anvil-org)   ; for anvil-org--get-heading-body-bounds
 (eval-when-compile
   (require 'org))
 
@@ -710,15 +711,11 @@ Returns (:file PATH :heading HEADING-PATH :warnings LIST)."
       (unless (anvil--org-find-heading heading-path)
         (error "my-cc: heading not found in %s: %S" abs heading-path))
       ;; point is at heading start. Move past heading line + meta data.
-      (forward-line 1)
-      (org-end-of-meta-data t)
-      (let* ((body-beg (point))
+      ;; Get body boundaries using helper (handles empty headings correctly)
+      (let* ((bounds (anvil-org--get-heading-body-bounds))
+             (body-beg (car bounds))
              ;; Body ends at next heading (any level) or EOF.
-             (body-end (save-excursion
-                         (if (re-search-forward org-heading-regexp nil t)
-                             (line-beginning-position)
-                           (point-max)))))
-        (delete-region body-beg body-end)
+             (body-end (cdr bounds)))
         (goto-char body-beg)
         (insert new-body)
         (unless (string-suffix-p "\n" new-body)
@@ -739,14 +736,9 @@ Returns (:file PATH :heading HEADING-PATH :appended-bytes N :warnings LIST)."
       (delay-mode-hooks (org-mode))
       (unless (anvil--org-find-heading heading-path)
         (error "my-cc: heading not found in %s: %S" abs heading-path))
-      (forward-line 1)
-      (org-end-of-meta-data t)
-      ;; Skip existing body up to (but not including) the next heading.
-      (let ((body-end (save-excursion
-                        (if (re-search-forward org-heading-regexp nil t)
-                            (line-beginning-position)
-                          (point-max)))))
-        (goto-char body-end))
+      ;; Get body boundaries using helper (handles empty headings correctly)
+      (let* ((bounds (anvil-org--get-heading-body-bounds))
+             (body-end (cdr bounds)))
       ;; Ensure separation.
       (unless (or (bobp) (eq (char-before) ?\n))
         (insert "\n"))
@@ -1056,14 +1048,14 @@ Point must be on a heading line.  Returns:
          (tags  (org-get-tags nil t))
          (props (org-entry-properties nil 'standard))
          ;; body: after heading line + meta-data, before first child or subtree end
-         (body-beg (save-excursion
-                     (forward-line 1)
-                     (org-end-of-meta-data t)
-                     (point)))
+         ;; body: after heading line + meta-data, before first child or subtree end
+         (body-bounds (save-excursion
+                       (anvil-org--get-heading-body-bounds)))
+         (body-beg (car body-bounds))
+         (body-end (cdr body-bounds))
          (subtree-end (save-excursion (org-end-of-subtree t t) (point)))
          (first-child-pos (save-excursion
                             (and (org-goto-first-child) (point))))
-         (body-end (or first-child-pos subtree-end))
          (body (string-trim-right
                 (buffer-substring-no-properties body-beg body-end)))
          ;; children titles: headings at exactly level+1 within subtree
