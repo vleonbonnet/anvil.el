@@ -809,4 +809,21 @@ deadlock on Windows (2026-04-16) that could not be broken with
         ;; collide with the old server files before they're cleaned up
         (should (equal '(kill spawn) (nreverse calls)))))))
 
+(ert-deftest anvil-worker-test-server-file-pid-asked-of-this-machine ()
+  "A server file's PID is looked up here, in a remote `default-directory' too."
+  (let ((server-use-tcp t)
+        (file (make-temp-file "anvil-worker-server-" nil nil
+                              (format "127.0.0.1:1 %d\n" (emacs-pid)))))
+    (unwind-protect
+        (let ((default-directory "/elsewhere:/")
+              (file-name-handler-alist
+               (list (cons "\\`/elsewhere:"
+                           (lambda (operation &rest args)
+                             ;; It runs no such process.
+                             (unless (eq operation 'process-attributes)
+                               (let ((file-name-handler-alist nil))
+                                 (apply operation args))))))))
+          (should-not (anvil-worker--server-file-stale-p file)))
+      (delete-file file))))
+
 ;;; anvil-worker-test.el ends here

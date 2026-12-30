@@ -3188,6 +3188,18 @@ next pump tick without waiting for its wall-clock cap."
     (should-not (anvil-orchestrator--pid-alive-p "111"))
     (should-not (anvil-orchestrator--pid-alive-p nil))))
 
+(ert-deftest anvil-orchestrator-test-watchdog-pid-asked-of-this-machine ()
+  "`--pid-alive-p' asks this machine, in a remote `default-directory' too."
+  (let ((default-directory "/elsewhere:/")
+        (file-name-handler-alist
+         (list (cons "\\`/elsewhere:"
+                     (lambda (operation &rest args)
+                       ;; It runs no such process.
+                       (unless (eq operation 'process-attributes)
+                         (let ((file-name-handler-alist nil))
+                           (apply operation args))))))))
+    (should (anvil-orchestrator--pid-alive-p (emacs-pid)))))
+
 (ert-deftest anvil-orchestrator-test-watchdog-orphan-scan-marks-dead-pid ()
   "Watchdog fails a persisted running task missing from `--running' when its PID is gone."
   (anvil-orchestrator-test--with-fresh

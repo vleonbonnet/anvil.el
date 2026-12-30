@@ -4499,7 +4499,7 @@ status change.")
   (memq status '(failed timeout heartbeat-timeout reaped cancelled)))
 
 (defun anvil-orchestrator--pid-alive-p (pid)
-  "Return non-nil when PID currently exists.
+  "Return non-nil when PID currently exists on this machine.
 
 Uses `(and (integerp pid) (process-attributes pid) t)' and never
 signals.  A nil result reliably means the process is dead, so the
@@ -4508,7 +4508,9 @@ alive\" because PID reuse could produce a benign false-negative; a
 later watchdog tick or `anvil-orchestrator--reap-dead-running' will
 catch the real task if it is gone."
   (ignore-errors
-    (and (integerp pid) (process-attributes pid) t)))
+    ;; In a remote `default-directory', its host would be asked.
+    (let ((default-directory temporary-file-directory))
+      (and (integerp pid) (process-attributes pid) t))))
 
 (defun anvil-orchestrator--watchdog-notify (task)
   "Emit watchdog side effects for TASK."
