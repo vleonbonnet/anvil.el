@@ -453,5 +453,30 @@ ARG, INFO and EXECUTOR-TYPE are those of the call."
     (anvil-eval-job-settle job 'error "late")
     (should (string-match-p "status: done" (anvil-eval--result job)))))
 
+(ert-deftest anvil-babel-test-reap-asks-this-machine ()
+  "Workers of another running Emacs stay, in a remote `default-directory' too."
+  (let* ((dir (make-temp-file "anvil-babel-reap-" t))
+         (server-use-tcp nil)
+         (server-socket-dir dir)
+         (parent (alist-get 'ppid (process-attributes (emacs-pid))))
+         reaped)
+    (unwind-protect
+        (progn
+          (write-region "" nil (expand-file-name (format "%s%d-1" anvil-babel-daemon-prefix parent) dir)
+                        nil 'silent)
+          (cl-letf (((symbol-function 'make-process)
+                     (lambda (&rest args) (push (plist-get args :name) reaped))))
+            (let ((default-directory "/elsewhere:/")
+                  (file-name-handler-alist
+                   (list (cons "\\`/elsewhere:"
+                               (lambda (operation &rest args)
+                                 ;; It runs no such process.
+                                 (unless (eq operation 'process-attributes)
+                                   (let ((file-name-handler-alist nil))
+                                     (apply operation args))))))))
+              (anvil-babel--reap-orphans)))
+          (should-not reaped))
+      (delete-directory dir t))))
+
 (provide 'anvil-babel-test)
 ;;; anvil-babel-test.el ends here

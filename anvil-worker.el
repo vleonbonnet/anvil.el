@@ -612,7 +612,9 @@ Emacs server files start with `HOST:PORT PID' on line one."
 TCP auth files are checked via the recorded PID.  Local socket
 servers are checked via `server-running-p' on the socket basename."
   (if server-use-tcp
-      (let ((pid (anvil-worker--server-file-pid server-file)))
+      (let ((pid (anvil-worker--server-file-pid server-file))
+            ;; In a remote directory, its host would be asked.
+            (default-directory temporary-file-directory))
         (or (null pid)
             (null (process-attributes pid))))
     (not (server-running-p (file-name-nondirectory server-file)))))

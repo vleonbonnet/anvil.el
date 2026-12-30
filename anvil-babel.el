@@ -833,6 +833,8 @@ Called through emacsclient in a worker; return t."
 A worker's name holds the PID of the Emacs that started it; it is asked
 to exit through its own server, never killed by PID."
   (let ((dir (if server-use-tcp server-auth-dir server-socket-dir))
+        ;; In a remote directory, its host would be asked about the PIDs.
+        (default-directory temporary-file-directory)
         (pattern (concat "\\`" (regexp-quote anvil-babel-daemon-prefix) "\\([0-9]+\\)-[0-9]+\\'")))
     (when (file-directory-p dir)
       (dolist (file (directory-files dir t))
