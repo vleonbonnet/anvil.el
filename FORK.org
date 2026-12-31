@@ -82,3 +82,13 @@ The first tool reads every file of ~anvil-org-allowed-files~.  Measured on 508 f
 | The same, when the REPL has to start | 0.003 s       | 2.5 s |
 
 The search runs in the REPL of ~anvil-offload~, and the answer is deferred.  A client that cannot wait still holds Emacs until the answer is there.  ~anvil-org-tasks-timeout~ bounds the search.  Files without the text =:ID:= are never put in Org mode, and no hook of the user runs.  The search uses the user's ~org-todo-keywords~, and the =#+TODO:= lines of each file.  Whether a dependency is done is decided by the file that holds it, which can have other keywords than the file that links to it.
+
+* Tests
+
+Run the test file of a change with a new home directory, because some modules write databases and =~/.claude.json= there:
+
+#+begin_src sh
+  HOME=$(mktemp -d) emacs --batch -L . -L tests -l ert -l tests/anvil-worker-test.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+=make test-all= runs every file.  The tests of =anvil-offload.el= and =anvil-org-tasks.el= that start a process need =ANVIL_SLOW_TESTS=1=.
