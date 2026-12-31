@@ -115,6 +115,15 @@ If nil, anvil generates a minimal init that registers the eval tool."
   :type '(choice (const :tag "Auto-generate" nil) file)
   :group 'anvil-worker)
 
+(defcustom anvil-worker-init-forms nil
+  "Forms the generated init file evaluates before a worker serves calls.
+They let workers load other packages.  A worker starts with `-Q', so
+add the directory of a package to `load-path' before a form loads it.
+They come after Anvil's own server library.  An init file named by
+`anvil-worker-init-file' ignores them."
+  :type '(repeat sexp)
+  :group 'anvil-worker)
+
 (defcustom anvil-worker-health-check-interval 30
   "Seconds between worker health checks."
   :type 'integer
@@ -496,6 +505,9 @@ result.  Signals if `anvil-server' cannot be located."
       (insert (format "(add-to-list 'load-path %S)\n" anvil-dir))
       (insert "(require 'anvil-server)\n")
       (insert "(require 'anvil-server-commands)\n\n")
+      (let ((print-length nil) (print-level nil) (print-circle t))
+        (dolist (form anvil-worker-init-forms)
+          (insert (prin1-to-string form) "\n")))
       (insert "(defun anvil-worker--eval (expression)\n")
       (insert "  \"Evaluate EXPRESSION on the worker daemon.\n\n")
       (insert "MCP Parameters:\n")

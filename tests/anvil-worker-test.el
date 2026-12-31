@@ -826,4 +826,46 @@ deadlock on Windows (2026-04-16) that could not be broken with
           (should-not (anvil-worker--server-file-stale-p file)))
       (delete-file file))))
 
+;;;; --- generated init file -------------------------------------------------
+
+(defun anvil-worker-test--run-init (forms expression)
+  "Start a batch Emacs as a worker with FORMS as its init forms.
+Return what it prints for EXPRESSION."
+  (let* ((user-emacs-directory (file-name-as-directory (make-temp-file "anvil-worker-init-" t)))
+         (anvil-worker-init-forms forms))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((coding-system-for-read 'utf-8))
+            (call-process (expand-file-name invocation-name invocation-directory) nil '(t nil) nil
+                          "--batch" "-Q" "-l" (anvil-worker--generate-init-file)
+                          "--eval" (format "(princ (format \"%%S\" %S))" expression)))
+          (read (buffer-string)))
+      (delete-directory user-emacs-directory t))))
+
+(ert-deftest anvil-worker-test-init-forms-run-before-serving ()
+  "Init forms run once Anvil's server library is loaded, before it serves."
+  (should (equal (anvil-worker-test--run-init
+                  '((defvar anvil-worker-test-seen (list (featurep 'anvil-server)
+                                                         (anvil-server-running-p)))
+                    (defvar anvil-worker-test-text "a \"quoted\"\n"))
+                  '(list anvil-worker-test-seen anvil-worker-test-text
+                         (anvil-server-running-p)))
+                 '((t nil) "a \"quoted\"\n" t))))
+
+(ert-deftest anvil-worker-test-init-forms-print-whole ()
+  "A form reaches the worker whole, whatever the print limits here."
+  (should (equal (let ((print-length 2) (print-level 1))
+                   (anvil-worker-test--run-init
+                    '((defvar anvil-worker-test-list '(1 2 (3 (4 5)) 6)))
+                    'anvil-worker-test-list))
+                 '(1 2 (3 (4 5)) 6))))
+
+(ert-deftest anvil-worker-test-init-forms-default-none ()
+  "Without init forms, a worker still registers its tool and serves."
+  (should-not (default-value 'anvil-worker-init-forms))
+  (should (equal (anvil-worker-test--run-init
+                  nil '(list (hash-table-p (anvil-server--get-server-tools "worker"))
+                             (anvil-server-running-p)))
+                 '(t t))))
+
 ;;; anvil-worker-test.el ends here
