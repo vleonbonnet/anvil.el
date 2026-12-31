@@ -69,6 +69,7 @@ Uses `write-region' with VISIT nil so no buffer is created.
 Afterwards a clean buffer visiting PATH is reverted to the new
 disk content (see `anvil-file-resync-buffer').  Returns that
 resync's warning list; callers surface it under `:warnings'."
+  (anvil-file-refuse-unsaved-edits path)
   (let ((coding-system-for-write 'utf-8-unix))
     (write-region (point-min) (point-max) path nil 'silent))
   (anvil-file-resync-buffer path))
