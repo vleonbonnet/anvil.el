@@ -228,14 +228,17 @@ Handles symlinks and path variations by normalizing both paths."
   "Find FILENAME in `anvil-org-allowed-files'.
 Returns the expanded path if found, nil if not in the allowed list.
 When `anvil-org-allowed-files-enabled' is nil, always returns the expanded path."
-  (if (not anvil-org-allowed-files-enabled)
-      (expand-file-name filename)
-    (when-let* ((found
-                 (cl-find
-                  (file-truename filename)
-                  anvil-org-allowed-files
-                  :test #'anvil-org--paths-equal-p)))
-      (expand-file-name found))))
+  (let ((expanded (expand-file-name filename)))
+    (if (or (not anvil-org-allowed-files-enabled)
+            ;; Resolving links asks the file system about every directory
+            ;; of every name, so look for the name itself first.
+            (cl-find expanded anvil-org-allowed-files
+                     :key #'expand-file-name :test #'string=))
+        expanded
+      (when-let* ((found
+                   (cl-find (file-truename filename) anvil-org-allowed-files
+                            :key #'file-truename :test #'string=)))
+        (expand-file-name found)))))
 
 (defun anvil-org--refresh-file-buffers (file-path)
   "Refresh all buffers visiting FILE-PATH.
@@ -1199,7 +1202,9 @@ Empty or nil VALUE returns nil."
                 (unless (file-exists-p expanded)
                   (anvil-org--tool-validation-error
                    "Org file does not exist: %s" expanded))
-                (when (and anvil-org-allowed-files-enabled
+                ;; The allowed files themselves need no check.
+                (when (and requested
+                           anvil-org-allowed-files-enabled
                            (not (anvil-org--find-allowed-file expanded)))
                   (anvil-org--tool-file-access-error expanded))
                 expanded))
