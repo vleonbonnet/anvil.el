@@ -282,6 +282,36 @@ until the checkpoint arrives (non-settling), then kills the future."
       (anvil-future-kill future)
       (should (eq 'killed (anvil-future-status future))))))
 
+(ert-deftest anvil-offload-test-idle-repl-exits ()
+  "A REPL exits once no request came for a while, and the next one starts it."
+  (anvil-offload-test--with-clean-repl
+    (let ((anvil-offload-idle-exit 1))
+      (let ((future (anvil-offload '(+ 1 2))))
+        (should (anvil-future-await future 30))
+        (should (anvil-offload-repl-alive-p))
+        (with-timeout (10 (ert-fail "The idle REPL did not exit"))
+          (while (anvil-offload-repl-alive-p)
+            (accept-process-output nil 0.05)))
+        (should (= 3 (anvil-future-value future))))
+      (let ((future (anvil-offload '(+ 2 2))))
+        (should (anvil-future-await future 30))
+        (should (= 4 (anvil-future-value future)))))))
+
+(ert-deftest anvil-offload-test-busy-repl-stays ()
+  "A request that takes longer than the idle time still gets its answer."
+  (anvil-offload-test--with-clean-repl
+    (let* ((anvil-offload-idle-exit 1)
+           (future (anvil-offload '(progn (sleep-for 2.5) 'slept))))
+      (should (anvil-future-await future 30))
+      (should (eq 'slept (anvil-future-value future))))))
+
+(ert-deftest anvil-offload-test-idle-repl-stays-by-default ()
+  "Without `anvil-offload-idle-exit', no timer stops the pool."
+  (should-not (default-value 'anvil-offload-idle-exit))
+  (let ((anvil-offload--idle-timer nil))
+    (anvil-offload--watch-idle)
+    (should-not anvil-offload--idle-timer)))
+
 (ert-deftest anvil-offload-test-load-path-extra ()
   "`:load-path' prepends directories so (require 'X) can find them."
   (anvil-offload-test--with-clean-repl
