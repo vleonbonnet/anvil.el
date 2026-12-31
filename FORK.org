@@ -1,0 +1,84 @@
+#+TITLE: What this fork adds to anvil.el
+#+OPTIONS: ^:nil
+
+This is a fork of [[https://github.com/zawatton/anvil.el][anvil.el]].  Its branch =mainline= is upstream's =master= plus the changes below.  Some of them are offered upstream as [[https://github.com/zawatton/anvil.el/pulls/vleonbonnet][pull requests]].
+
+A behavior that not every user wants has an option or an optional module, and is off by default, as upstream.
+
+* Answers that come later
+
+A tool that waits for something, such as a process or the end of an agent's turn, must not hold Emacs while it waits.  Its handler returns ~anvil-server-defer~, and the stdio bridge polls for the answer while it serves the client's other calls.  The client's call waits, and Emacs does not.  A tool asks ~anvil-server-can-defer-p~ first: another transport, or a bridge started before this feature, cannot wait, and the tool answers it at once.
+
+* Babel blocks in worker processes
+
+=anvil-babel.el= runs Babel blocks in worker daemons that load the user's own configuration.  A block that ran for 202 seconds held Emacs the whole time.  With ~anvil-babel-mode~, a call that asks for a worker sends the text and environment of the buffer to one, and returns at once.  When the worker is done, Emacs inserts the results and runs ~org-babel-after-execute-hook~ at the block.  ~anvil-babel-cancel~ stops a block with its processes.  The commentary of the file says which blocks can run there, and lists the options.
+
+** Commands
+
+Only code could ask for a worker, and =C-c C-c= still held Emacs.  With ~anvil-babel-route-commands~, the block that a command executes asks for a worker: =C-c C-c= and ~org-babel-execute-maybe~ on a block or a =#+call:= line, and ~org-babel-execute-src-block~.  Set the option before ~anvil-babel-mode~ is turned on.
+
+A block that another block reaches asks for none, because the other one waits for its value.  That includes a block that =:var= names in the header: Org reads the header before it executes the block, inside the same command.
+
+Code can put a call off, for example to install a package first, and then give it up.  The callback of ~anvil-babel-request~ would never hear of it.  ~anvil-babel-decline~ tells it.
+
+* Files with unsaved edits
+
+By default, a tool writes a file that a buffer has unsaved edits of, and names the buffer in its warnings.  The file and the buffer then each hold changes that the other lacks, and the user has to merge them by hand.  With ~anvil-disk-refuse-unsaved-edits~, the tool changes nothing and reports an error, so that the agent can ask for the buffer to be saved.
+
+The check sits where the files are written, so it covers every tool of =anvil-file.el=, =anvil-data.el=, =anvil-sexp.el= and the tree-sitter edits.  A plan over several files checks all of them before it writes the first.  A preview is not refused, and neither is a buffer without edits whose file changed on disk: the tool reads the file, and the buffer is reverted after.  Code that writes files for a tool calls ~anvil-file-refuse-unsaved-edits~ first.
+
+The Org tools keep their own rule, which edits the buffer itself when it can.
+
+* Tools that clients never see
+
+An agent reads the description of every tool it is offered, so a tool that nobody uses costs context in each session.  ~anvil-server-disabled-tools~ names such tools by ID.  They are never registered, and an earlier session's cached list does not bring them back.  Set the option before ~anvil-enable~.
+
+* Packages in the workers
+
+A worker starts with =-Q=, so it has none of the user's packages.  ~anvil-worker-init-forms~ holds forms that the generated init file evaluates before the worker serves calls:
+
+#+begin_src elisp
+  (setq anvil-worker-init-forms
+        `((add-to-list 'load-path ,(file-name-directory (locate-library "my-package")))
+          (require 'my-package)))
+#+end_src
+
+An init file of one's own, in ~anvil-worker-init-file~, can do the same.  But it has to repeat everything that the generated one does, and misses what later versions change there.
+
+* Offload processes that exit
+
+One call to ~anvil-offload~ leaves a batch Emacs running for the rest of the session, which holds memory.  ~anvil-offload-idle-exit~ is the number of seconds without a request after which the processes exit.  The next request starts one again, which takes about half a second.  A request that runs longer than that keeps its process.
+
+* Registration with Claude Code
+
+Claude Code reads the MCP servers of a user from =~/.claude.json=, where an entry names the stdio bridge by its path.  That path changes when Anvil moves, for example to another package directory.  The optional module =claude-code= adds the entries of ~anvil-claude-code-servers~, or corrects them, each time ~anvil-enable~ runs, and ~anvil-claude-code-register~ does it on demand.
+
+#+begin_src elisp
+  (setq anvil-claude-code-servers '(("anvil" . "anvil") ("anvil-emacs-eval" . "emacs-eval")))
+  (add-to-list 'anvil-optional-modules 'claude-code)
+#+end_src
+
+Claude Code keeps its own state in the same file, and saves it while it runs.  The module therefore takes these precautions:
+
+- It changes only the text of its own entries.  Parsing the whole file and printing it again rewrites numbers such as =1.10=, and fails on half of a surrogate pair, which a prompt cut in the middle of an emoji leaves in the history.
+- It writes a new file and renames it over the old one, so that no program reads half a file.  The new file keeps the modes, and a new configuration is readable by the user only.  A symbolic link stays a link.
+- It looks at the file again before the rename.  When another program wrote it in between, the update starts over from the new text.
+- It holds the lock =~/.claude.json.lock=, a directory, as Claude Code does for its own saves.  While Claude Code holds the lock, the update waits on a timer and Emacs does not.  A lock that is older than 10 seconds belongs to a program that died, and is taken over.  The name and the age come from the library =proper-lockfile=, which Claude Code 2.1.358 contains; its use of them on this file was not observed.
+- It writes nothing when the entries are right, or when the file is not one whole JSON object.  The text before a change stays in =~/.claude.json.bak=.
+
+* Org tasks that can start
+
+The optional module =org-tasks= has two tools for agents that share the work of Org files.  A task is a heading with an =ID= and a TODO state.
+
+- =org-find-ready-tasks= returns the tasks that are not done, have an empty =OWNER= property, and link in =DEPENDS= only to tasks that are done.  A link to an ID that no file holds keeps the task out.
+- =org-get-task-location= returns the file, the line and the outline path of a task.  =org-read-by-id= returns only its text.
+
+The first tool reads every file of ~anvil-org-allowed-files~.  Measured on 508 files of 14.4 MB, 69 of them with an ID, in an Emacs without the user's Org hooks:
+
+| Version                              | Emacs is held | Total |
+|--------------------------------------+---------------+-------|
+| Two passes with ~org-map-entries~    | 4.55 s        | 4.6 s |
+| One pass over the IDs, in a REPL     | 0.003 s       | 1.9 s |
+| The same, when the REPL has to start | 0.003 s       | 2.5 s |
+
+The search runs in the REPL of ~anvil-offload~, and the answer is deferred.  A client that cannot wait still holds Emacs until the answer is there.  ~anvil-org-tasks-timeout~ bounds the search.  Files without the text =:ID:= are never put in Org mode, and no hook of the user runs.  The search uses the user's ~org-todo-keywords~, and the =#+TODO:= lines of each file.  Whether a dependency is done is decided by the file that holds it, which can have other keywords than the file that links to it.
