@@ -81,6 +81,9 @@ These are not loaded by default.  Available modules:
                 sexp-surrounding-form, sexp-replace-defun, sexp-wrap-form,
                 sexp-macroexpand, sexp-verify (Doc 12 Phase 1)
 - `org-index' — Persistent SQLite index of org files (requires Emacs 29+)
+- `org-tasks' — `org-find-ready-tasks' and `org-get-task-location': the
+                Org tasks nobody owns that wait for no other, searched
+                in a subprocess, and where a task is
 - `buffer'    — Explicit buffer-* MCP tools (read/save/list-modified)
 - `dev'       — Developer helpers: `anvil-self-sync-check' for dev/installed
                 git HEAD mismatch detection, `anvil-codex-efficiency-check'
