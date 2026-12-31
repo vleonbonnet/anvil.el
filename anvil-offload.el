@@ -84,6 +84,13 @@ is the Phase 1 behaviour.  Changes take effect after the next
   :type 'integer
   :group 'anvil-offload)
 
+(defcustom anvil-offload-idle-exit nil
+  "Seconds without a request after which the REPL subprocesses exit.
+The next request starts one again.  When nil, they stay until Emacs
+exits or `anvil-offload-stop-repl' stops them."
+  :type '(choice (const :tag "Never" nil) natnum)
+  :group 'anvil-offload)
+
 ;;; State
 
 (defvar anvil-offload--pool nil
@@ -514,6 +521,26 @@ Each element is `(:slot IDX :alive t-or-nil :pid PID-or-nil)'."
                               :pid (and p (process-live-p p)
                                         (process-id p))))))
 
+;;; Idle exit
+
+(defvar anvil-offload--idle-timer nil
+  "Timer that stops the pool after `anvil-offload-idle-exit', or nil.")
+
+(defun anvil-offload--watch-idle ()
+  "Count `anvil-offload-idle-exit' seconds from now, when it is set."
+  (when (timerp anvil-offload--idle-timer)
+    (cancel-timer anvil-offload--idle-timer))
+  (setq anvil-offload--idle-timer
+        (and anvil-offload-idle-exit
+             (run-with-timer anvil-offload-idle-exit nil #'anvil-offload--exit-idle))))
+
+(defun anvil-offload--exit-idle ()
+  "Stop the pool, or wait again while a request still runs."
+  (setq anvil-offload--idle-timer nil)
+  (if (zerop (hash-table-count (anvil-offload--ensure-pending)))
+      (anvil-offload-stop-repl)
+    (anvil-offload--watch-idle)))
+
 ;;; Public entry point
 
 (defun anvil-offload--build-preamble (requires extra-load-path)
@@ -560,6 +587,7 @@ Dispatch uses round-robin across the pool (`anvil-offload-pool-size')."
          (future (make-anvil-future
                   :id id :process proc :status 'pending)))
     (puthash id future (anvil-offload--ensure-pending))
+    (anvil-offload--watch-idle)
     (process-send-string proc
                          (concat (prin1-to-string
                                   (list :id id
