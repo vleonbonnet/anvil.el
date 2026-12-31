@@ -28,6 +28,9 @@
 ;; rides in PARAMS, so it survives advice that defers the call and
 ;; runs it again later.
 ;;
+;; With `anvil-babel-route-commands', the commands that execute a block
+;; or a `#+call:' line ask for a worker themselves.
+;;
 ;; The worker gets this buffer's text, unsaved edits included, and
 ;; this Emacs's environment, runs `org-babel-execute-src-block' at the
 ;; same position, and records the arguments Org hands
@@ -143,6 +146,16 @@ Lisp blocks exist to act on the Emacs that runs them."
 Each is called with the block's INFO and its merged PARAMS; when any
 returns nil, the block runs in this Emacs."
   :type 'hook)
+
+(defcustom anvil-babel-route-commands nil
+  "When non-nil, a block that a command executes asks for a worker.
+The commands are \\[org-ctrl-c-ctrl-c] and `org-babel-execute-maybe' on
+a block or a `#+call:' line, and `org-babel-execute-src-block'.  A block
+that another one reaches, through `:var', noweb or a library call, asks
+for none: its caller waits on its value.  When nil, only code that
+passes `anvil-babel-request' gets a worker.  Turning `anvil-babel-mode'
+on reads this."
+  :type 'boolean)
 
 (defcustom anvil-babel-forbidden-features nil
   "Features a worker must not have loaded once it is ready.
@@ -274,6 +287,63 @@ travels inside a list: Org calls a parameter whose value is a function
 when it merges parameters."
   (cons :anvil-worker (if callback (list :callback callback) t)))
 
+(defun anvil-babel--callback (params)
+  "Return the callback of the request in PARAMS, or nil."
+  (let ((request (cdr (assq :anvil-worker params))))
+    (plist-get (and (consp request) request) :callback)))
+
+(defun anvil-babel-decline (params message)
+  "Tell whoever awaits the block called with PARAMS that it will not run.
+MESSAGE says why.  For code that puts a call off and then gives it up,
+which the callback of `anvil-babel-request' would never learn."
+  (when-let* ((callback (anvil-babel--callback params)))
+    (funcall callback (list :status 'error :where 'local :error message))))
+
+(defvar anvil-babel--commanded nil
+  "Non-nil while a command that may execute a block runs.")
+
+(defvar anvil-babel--reached nil
+  "Non-nil while a block runs or its header is read, for the blocks it reaches.")
+
+(defun anvil-babel--command-advice (fn &rest args)
+  "Call FN with ARGS; the block it executes asks for a worker."
+  (let ((anvil-babel--commanded t))
+    (apply fn args)))
+
+(defun anvil-babel--route-advice (fn &optional arg info params executor-type)
+  "Around advice adding the request for a worker to a block a command executes.
+FN, ARG, INFO, PARAMS and EXECUTOR-TYPE are those of the call."
+  (let ((request (and (or anvil-babel--commanded
+                          (eq this-command 'org-babel-execute-src-block))
+                      (not anvil-babel--reached)
+                      (not (assq :anvil-worker params))))
+        (anvil-babel--commanded nil)
+        (anvil-babel--reached t))
+    (funcall fn arg info (if request (cons (anvil-babel-request) params) params)
+             executor-type)))
+
+(defun anvil-babel--header-advice (fn &rest args)
+  "Call FN with ARGS; a block that the header it reads reaches runs here.
+A command may read the header, `:var' values included, before it
+executes the block."
+  (let ((anvil-babel--reached t))
+    (apply fn args)))
+
+(defun anvil-babel--route-commands (on)
+  "Have the commands that execute a block ask for a worker when ON is non-nil."
+  (pcase-dolist (`(,function . ,advice)
+                 '((org-ctrl-c-ctrl-c . anvil-babel--command-advice)
+                   (org-babel-execute-maybe . anvil-babel--command-advice)
+                   (org-babel-get-src-block-info . anvil-babel--header-advice)))
+    (if on
+        (advice-add function :around advice)
+      (advice-remove function advice)))
+  ;; Outermost, so that advice which puts the call off keeps the request with it.
+  (if on
+      (advice-add 'org-babel-execute-src-block :around #'anvil-babel--route-advice
+                  '((depth . -90)))
+    (advice-remove 'org-babel-execute-src-block #'anvil-babel--route-advice)))
+
 (defun anvil-babel--execute-advice (fn &optional arg info params executor-type)
   "Around advice for `org-babel-execute-src-block' honouring `:anvil-worker'.
 FN, ARG, INFO, PARAMS and EXECUTOR-TYPE are those of the call.  Without
@@ -284,7 +354,7 @@ outcome either way."
   (let ((request (assq :anvil-worker params)))
     (if (not request)
         (funcall fn arg info params executor-type)
-      (let* ((callback (plist-get (and (consp (cdr request)) (cdr request)) :callback))
+      (let* ((callback (anvil-babel--callback params))
              (params (assq-delete-all :anvil-worker (copy-sequence params)))
              ;; Without INFO, light info decides: resolving :var here would
              ;; run the blocks it names, then again wherever the block runs.
@@ -914,7 +984,8 @@ to exit through its own server, never killed by PID."
   "Run Babel blocks that ask for it in worker Emacs daemons.
 A call to `org-babel-execute-src-block' whose PARAMS hold
 `:anvil-worker' runs in a worker when the block is eligible (see
-`anvil-babel-eligible-p'); others run here.  Workers start on demand,
+`anvil-babel-eligible-p'); others run here.  So does a block that a
+command executes, with `anvil-babel-route-commands'.  Workers start on demand,
 `anvil-babel-keep-warm' of them stay ready, and they exit after
 `anvil-babel-idle-exit' idle seconds or when their configuration
 changed.  Never enabled in a worker."
@@ -926,12 +997,14 @@ changed.  Never enabled in a worker."
                  (user-error "A Babel worker does not send blocks to workers"))
         (advice-add 'org-babel-execute-src-block :around #'anvil-babel--execute-advice
                     '((depth . 90)))
+        (anvil-babel--route-commands anvil-babel-route-commands)
         (add-hook 'kill-emacs-hook #'anvil-babel--shutdown)
         (anvil-babel--reap-orphans)
         ;; The first warm worker starts a minute on, not amid the startup that enabled the mode.
         (setq anvil-babel--last-sweep (float-time))
         (anvil-babel--ensure-timer))
     (advice-remove 'org-babel-execute-src-block #'anvil-babel--execute-advice)
+    (anvil-babel--route-commands nil)
     (let ((queue anvil-babel--queue))
       (setq anvil-babel--queue nil)
       (dolist (run queue)
