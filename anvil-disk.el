@@ -18,6 +18,8 @@
 ;;     file on disk and its visited buffer, if any.
 ;;   - `anvil-file-warn-if-diverged'  — list of human-readable warnings.
 ;;   - `anvil-file-require-in-sync'   — signal when not in-sync.
+;;   - `anvil-file-refuse-unsaved-edits' — signal, when the user asks for
+;;     it, before a tool writes a file with unsaved edits.
 ;;   - `anvil-file-safe-write'        — write to disk but refuse when
 ;;     a visited buffer has unsaved edits, unless :force is passed.
 ;;   - `anvil-file-resync-buffer'     — after a disk write, revert a
@@ -120,6 +122,26 @@ to be embedded into tool response plists under `:warnings'."
     (when (and div (not (eq status 'in-sync)))
       (user-error "anvil-file-require-in-sync: %s (status %s)"
                   file status))))
+
+(defcustom anvil-disk-refuse-unsaved-edits nil
+  "When non-nil, tools refuse to write a file that has unsaved edits.
+The edits are those of a buffer visiting the file.  A refused tool
+changes nothing and reports an error.  When nil, the tool writes the
+file and names the buffer in `:warnings': the file and the buffer then
+each hold changes that the other lacks."
+  :type 'boolean
+  :group 'anvil-disk)
+
+(defun anvil-file-refuse-unsaved-edits (file)
+  "Signal `user-error' when a buffer has unsaved edits of FILE.
+Do nothing unless `anvil-disk-refuse-unsaved-edits' is non-nil.  Tools
+call this before they write FILE."
+  (when anvil-disk-refuse-unsaved-edits
+    (when-let* ((buf (find-buffer-visiting (expand-file-name file)))
+                ((buffer-modified-p buf)))
+      (user-error "anvil-disk: %s not written, buffer %s has unsaved edits; \
+save or revert the buffer first"
+                  file (buffer-name buf)))))
 
 ;;;; --- post-write resync ---------------------------------------------------
 

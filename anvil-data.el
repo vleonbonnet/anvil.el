@@ -77,6 +77,7 @@ depending on context (Emacs `json-serialize' semantics).
 
 Returns (:file PATH :bytes N :pretty BOOL)."
   (anvil-data--require-parent path)
+  (anvil-file-refuse-unsaved-edits path)
   (let ((abs (expand-file-name path)) bytes)
     (with-temp-buffer
       (insert (json-serialize data
@@ -460,6 +461,7 @@ Other: error."
 (defun anvil-data--write-content (path content)
   "Write CONTENT to PATH as UTF-8 with LF newlines."
   (anvil-data--require-parent path)
+  (anvil-file-refuse-unsaved-edits path)
   (let ((coding-system-for-write 'utf-8-unix))
     (with-temp-buffer
       (insert content)

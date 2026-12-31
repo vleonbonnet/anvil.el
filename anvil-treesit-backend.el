@@ -56,6 +56,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'anvil-disk)
 ;; treesit is the Emacs 29+ builtin; on NeLisp standalone it does not
 ;; exist.  Soft-require keeps load clean; the backend dispatcher will
 ;; return 'subprocess (= stub) instead.
@@ -803,6 +804,8 @@ Line numbers are 1-based.  Convenience shape for listing operations."
       (anvil-treesit--assert-ops-non-overlapping ops)
       (dolist (op ops)
         (push op (gethash (plist-get op :file) by-file)))
+      ;; Every file first, so that a refusal leaves none written.
+      (mapc #'anvil-file-refuse-unsaved-edits (hash-table-keys by-file))
       (maphash
        (lambda (file file-ops)
          (let ((sorted (sort (copy-sequence file-ops)

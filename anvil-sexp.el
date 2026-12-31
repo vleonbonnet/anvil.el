@@ -19,6 +19,7 @@
 
 ;;; Code:
 
+(require 'anvil-disk)
 (require 'anvil-server)
 (require 'cl-lib)
 (require 'pp)
@@ -246,6 +247,8 @@ ops on the same file overlap."
     (anvil-sexp--assert-ops-non-overlapping ops)
     (dolist (op ops)
       (push op (gethash (plist-get op :file) by-file)))
+    ;; Every file first, so that a refusal leaves none written.
+    (mapc #'anvil-file-refuse-unsaved-edits (hash-table-keys by-file))
     (maphash
      (lambda (file file-ops)
        (let ((sorted (sort (copy-sequence file-ops)
