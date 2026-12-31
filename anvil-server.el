@@ -110,6 +110,14 @@ behaviour of signalling an error."
   :type 'boolean
   :group 'anvil-server)
 
+(defcustom anvil-server-disabled-tools nil
+  "IDs of the tools clients never see, such as \"file-outline\".
+Registering such a tool does nothing, on any server.  An agent reads
+the description of every tool it is offered, so a tool nobody uses
+costs context.  Set this before the module of the tool is enabled."
+  :type '(repeat string)
+  :group 'anvil-server)
+
 (defcustom anvil-server-dispatch-timeout nil
   "Seconds before an in-flight request is answered with a timeout error.
 When non-nil, request dispatch in `anvil-server-process-jsonrpc' is
@@ -552,6 +560,7 @@ in `tools/list' immediately.  The real module is loaded on first
         (when (and (stringp id)
                    (stringp fragment)
                    loader
+                   (not (member id anvil-server-disabled-tools))
                    (not (gethash id tools-table)))
           ;; The annotations ride along so a fragment rebuilt from the
           ;; placeholder, as `anvil-manifest' trims them, keeps its hints.
@@ -2900,9 +2909,15 @@ MCP Parameters:
     :description \"Read contents of a file\")
 
 See also:
+  `anvil-server-disabled-tools' - Tools the user does not want
   `anvil-server-unregister-tool' - Remove a registered tool
   `anvil-server-with-error-handling' - Error handling for tool handlers
   `anvil-server-tool-throw' - Signal errors from tool handlers"
+  (unless (member (plist-get properties :id) anvil-server-disabled-tools)
+    (apply #'anvil-server--register-tool handler properties)))
+
+(defun anvil-server--register-tool (handler &rest properties)
+  "Register HANDLER with PROPERTIES; see `anvil-server-register-tool'."
   (let* ((id (plist-get properties :id))
          (description (plist-get properties :description))
          (title (plist-get properties :title))
