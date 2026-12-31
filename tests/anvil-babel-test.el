@@ -219,6 +219,145 @@ ARG, INFO and EXECUTOR-TYPE are those of the call."
         (advice-remove 'org-babel-execute-src-block #'anvil-babel--execute-advice)))
     (should (= (plist-get outcome :value) 3))))
 
+;;;; Commands
+
+(defmacro anvil-babel-test--with-routing (route text &rest body)
+  "Run BODY at the first block of TEXT, `anvil-babel-mode' on.
+ROUTE is the value of `anvil-babel-route-commands'.  Blocks that would
+go to a worker are only recorded, in `sent', by their code."
+  (declare (indent 2))
+  `(let* ((server-dir (file-name-as-directory (make-temp-file "anvil-babel-srv-" t)))
+          (server-auth-dir server-dir)
+          (server-socket-dir server-dir)
+          (anvil-babel-keep-warm 0)
+          (anvil-babel-route-commands ,route)
+          (anvil-babel--workers nil)
+          (anvil-babel--queue nil)
+          (this-command nil)
+          (inhibit-message t)
+          sent)
+     (cl-letf (((symbol-function 'anvil-babel--dispatch)
+                (lambda (_arg info &rest _) (push (string-trim (nth 1 info)) sent))))
+       (unwind-protect
+           (progn
+             (anvil-babel-mode 1)
+             (anvil-babel-test--with-org ,text
+               (anvil-babel-test--goto-block)
+               ,@body))
+         (anvil-babel-mode -1)
+         (anvil-babel--maintain)
+         (delete-directory server-dir t)))))
+
+(defconst anvil-babel-test--shell "#+begin_src sh :results output\necho hi\n#+end_src\n"
+  "A block that may run in a worker.")
+
+(ert-deftest anvil-babel-test-commands-ask-for-worker ()
+  "Each command that executes a block sends it to a worker."
+  (dolist (command '(org-ctrl-c-ctrl-c org-babel-execute-maybe org-babel-execute-src-block))
+    (ert-info ((symbol-name command))
+      (anvil-babel-test--with-routing t anvil-babel-test--shell
+        (let ((this-command command))
+          (call-interactively command))
+        (should (equal sent '("echo hi")))))))
+
+(ert-deftest anvil-babel-test-call-line-asks-for-worker ()
+  "The block a `#+call:' line names goes to a worker too."
+  (anvil-babel-test--with-routing t
+      (concat "#+name: hello\n" anvil-babel-test--shell "\n#+call: hello()\n")
+    (re-search-forward "^#\\+call")
+    (let ((this-command 'org-ctrl-c-ctrl-c))
+      (org-ctrl-c-ctrl-c))
+    (should (equal sent '("echo hi")))))
+
+(ert-deftest anvil-babel-test-plain-call-runs-here ()
+  "Lisp code that executes a block gets its value, inside a command too."
+  (anvil-babel-test--with-routing t anvil-babel-test--shell
+    (let ((this-command 'some-export))
+      (should (equal (org-babel-execute-src-block) "hi\n")))
+    (should-not sent)))
+
+(ert-deftest anvil-babel-test-commands-run-here-by-default ()
+  "Without the option, commands run blocks here and carry no advice."
+  (should-not (default-value 'anvil-babel-route-commands))
+  (anvil-babel-test--with-routing nil anvil-babel-test--shell
+    (should-not (advice-member-p #'anvil-babel--command-advice 'org-ctrl-c-ctrl-c))
+    (org-ctrl-c-ctrl-c)
+    (should-not sent)
+    (should (string-match-p "^: hi$" (buffer-string)))))
+
+(ert-deftest anvil-babel-test-reached-block-gives-its-value ()
+  "A block reached from the header of another runs here: that one needs its value."
+  (dolist (header '(":var x=hello()" ":var x=(org-sbe \"hello\")"))
+    (dolist (command '(org-ctrl-c-ctrl-c org-babel-execute-maybe))
+      (ert-info ((format "%s %s" command header))
+        (anvil-babel-test--with-routing t
+            (concat "#+begin_src emacs-lisp " header "\n(concat \"got \" (string-trim x))\n#+end_src\n\n"
+                    "#+name: hello\n" anvil-babel-test--shell)
+          (funcall command)
+          (should-not sent)
+          (should (string-match-p "^: got hi$" (buffer-string))))))))
+
+(ert-deftest anvil-babel-test-routed-block-takes-reached-value ()
+  "Only the command's own block goes to a worker, with the values it needs."
+  (anvil-babel-test--with-routing t
+      (concat "#+name: say\n#+begin_src sh :var x=hello()\necho\n#+end_src\n\n"
+              "#+name: hello\n" anvil-babel-test--shell "\n#+call: say()\n")
+    (let (values)
+      (cl-letf (((symbol-function 'anvil-babel--dispatch)
+                 (lambda (_arg info &rest _)
+                   (push (cons (nth 1 info) (cdr (assq :var (nth 2 info)))) values))))
+        (org-ctrl-c-ctrl-c)
+        (should (equal values '(("echo" x . "hi\n"))))
+        (re-search-forward "^#\\+call")
+        (org-ctrl-c-ctrl-c))
+      (should (equal values '(("echo" x . "hi\n") ("echo" x . "hi\n")))))))
+
+(defvar anvil-babel-test--put-off nil
+  "Call that `anvil-babel-test--put-off-advice' put off.")
+
+(defun anvil-babel-test--put-off-advice (fn &rest args)
+  "Keep the call of FN with ARGS for later."
+  (setq anvil-babel-test--put-off (cons fn args))
+  nil)
+
+(ert-deftest anvil-babel-test-request-survives-putting-off ()
+  "Advice that puts the call off runs it in a worker once the command is over."
+  (anvil-babel-test--with-routing t anvil-babel-test--shell
+    (advice-add 'org-babel-execute-src-block :around #'anvil-babel-test--put-off-advice)
+    (unwind-protect
+        (org-ctrl-c-ctrl-c)
+      (advice-remove 'org-babel-execute-src-block #'anvil-babel-test--put-off-advice))
+    (should-not sent)
+    (apply anvil-babel-test--put-off)
+    (should (equal sent '("echo hi")))))
+
+(ert-deftest anvil-babel-test-decline-tells-callback ()
+  "Whoever awaits a block given up learns why; other calls have nobody to tell."
+  (let (outcome)
+    (anvil-babel-decline (list '(:results . "output")
+                               (anvil-babel-request (lambda (o) (setq outcome o))))
+                         "no such package")
+    (should (equal outcome '(:status error :where local :error "no such package"))))
+  (should-not (anvil-babel-decline (list (anvil-babel-request)) "x"))
+  (should-not (anvil-babel-decline '((:results . "output")) "x")))
+
+(ert-deftest anvil-babel-test-mode-off-removes-advice ()
+  "Turning the mode off leaves Org as it was, turned on twice too."
+  (let ((commands '(org-ctrl-c-ctrl-c org-babel-execute-maybe org-babel-execute-src-block
+                                      org-babel-get-src-block-info)))
+    (cl-flet ((advice () (mapcar (lambda (command)
+                                   (let ((n 0))
+                                     (advice-mapc (lambda (&rest _) (cl-incf n)) command)
+                                     n))
+                                 commands)))
+      (let ((before (advice)))
+        (anvil-babel-test--with-routing t anvil-babel-test--shell
+          (should (equal (advice) (cl-mapcar #'+ before '(1 1 2 1))))
+          (anvil-babel-mode 1)
+          (should (equal (advice) (cl-mapcar #'+ before '(1 1 2 1))))
+          (anvil-babel-mode -1)
+          (should (equal (advice) before)))))))
+
 ;;;; When workers start
 
 (defmacro anvil-babel-test--with-spawn-stub (&rest body)
