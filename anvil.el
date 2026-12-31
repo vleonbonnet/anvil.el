@@ -206,6 +206,8 @@ These are not loaded by default.  Available modules:
                 the MCP tool itself.  Phase 6 adds
                 `anvil-autoresearch-dashboard', a tabulated-list UI
                 over current `autoresearch-*' orchestrator tasks.
+- `claude-code' — Register Anvil's servers in Claude Code's
+                `~/.claude.json', again whenever Anvil moved.
 - `claude-watchdog' — Detect Claude Code (Anthropic CLI) TUI deadlock
                 via /proc + jsonl mtime polling.  When wchar stops
                 advancing while State=R and the session jsonl goes
